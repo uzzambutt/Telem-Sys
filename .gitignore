@@ -1,0 +1,16 @@
+# Telemetry session logs generated at runtime
+telemetry_logs/
+*.log
+
+# PlatformIO / Arduino build artifacts
+.pio/
+.vscode/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Temporary / OS files
+*.tmp
+Thumbs.db
+.DS_Store
