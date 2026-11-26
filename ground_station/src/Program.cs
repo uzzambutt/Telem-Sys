@@ -16,12 +16,12 @@ namespace UavGroundStation
         [STAThread]
         private static int Main(string[] args)
         {
-            // Headless automated verification mode for CI / end-to-end socket & CSV/TXT testing:
-            // UAV_GroundStation.exe --selftest <udp|tcp> <host> <port> <targetPackets> <outDir>
-            if (args != null && args.Length >= 6 &&
+            // Headless protocol & CSV/TXT logger self-test:
+            // UAV_GroundStation.exe --selftest <outDir>
+            if (args != null && args.Length >= 2 &&
                 args[0].Equals("--selftest", StringComparison.OrdinalIgnoreCase))
             {
-                return RunSelfTest(args[1], args[2], args[3], args[4], args[5]);
+                return RunSelfTest(args[1]);
             }
 
             if (args != null && args.Length >= 1 &&
@@ -46,88 +46,98 @@ namespace UavGroundStation
             return 0;
         }
 
-        private static int RunSelfTest(string proto, string host, string portStr, string countStr, string outDir)
+        private static int RunSelfTest(string outDir)
         {
-            int port;
-            int targetCount;
-            if (!int.TryParse(portStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) ||
-                !int.TryParse(countStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out targetCount))
-            {
-                return 2;
-            }
-
             Directory.CreateDirectory(outDir);
-            string reportPath = Path.Combine(outDir, "selftest_" + proto.ToLowerInvariant() + "_report.txt");
+            string reportPath = Path.Combine(outDir, "selftest_report.txt");
 
-            ConnectionMode mode = proto.Equals("tcp", StringComparison.OrdinalIgnoreCase)
-                ? ConnectionMode.Tcp
-                : ConnectionMode.Udp;
+            // 1. Verify exact ground_receiver.ino JSON line parsing (BMP280 + DHT11 + MPU6050 + GY-271 + NRF24)
+            string sampleBridgeJson =
+                "{\"seq\":42,\"ms\":4200,\"bmp_t\":25.41,\"pres\":1011.84,\"alt\":142.15,\"agl\":18.25,\"vs\":1.12," +
+                "\"dht_t\":25.0,\"hum\":52.0,\"ax\":0.015,\"ay\":-0.022,\"az\":0.998,\"gx\":1.20,\"gy\":-0.45,\"gz\":2.10," +
+                "\"roll\":6.40,\"pitch\":-2.15,\"yaw\":14.20,\"g\":1.00,\"imu_t\":29.80," +
+                "\"mx\":24.6,\"my\":-18.3,\"mz\":36.2,\"mag_b\":47.4,\"hdg\":143.25," +
+                "\"lqi\":98,\"rpd\":1,\"pa\":2,\"ok\":31,\"rate\":10}";
+            string sampleAckJson = "{\"ack\":\"MAGCAL\",\"cmd_id\":7,\"queued\":true}";
 
+            TelemetryPacket parsed;
+            string ackOut;
+            bool parseOk = TelemetryPacket.TryParse(sampleBridgeJson, "COM4@115200", out parsed, out ackOut);
+            TelemetryPacket ackPkt;
+            string parsedAck;
+            bool ackIsNotPkt = !TelemetryPacket.TryParse(sampleAckJson, "COM4@115200", out ackPkt, out parsedAck);
+
+            bool fieldsOk = parseOk && parsed != null &&
+                            parsed.Seq == 42 &&
+                            Math.Abs(parsed.HeadingDeg - 143.25) < 0.01 &&
+                            parsed.HeadingCardinal == "SE" &&
+                            Math.Abs(parsed.MagXUt - 24.6) < 0.01 &&
+                            Math.Abs(parsed.MagFieldUt - 47.4) < 0.01 &&
+                            parsed.RfLqiPct == 98 &&
+                            parsed.RfRpd == 1 &&
+                            parsed.RfPaName == "HIGH" &&
+                            parsed.BmpOk && parsed.DhtOk && parsed.MpuOk && parsed.MagOk && parsed.MagIsQmc &&
+                            ackIsNotPkt && parsedAck == sampleAckJson;
+
+            // 2. Verify live FlightSimulator + TelemetryLogger CSV (35 cols) + TXT (summary) + commands
             List<string> acks = new List<string>();
-            List<string> errors = new List<string>();
             int rxCount = 0;
             ManualResetEvent doneEvt = new ManualResetEvent(false);
 
             using (TelemetryLogger logger = new TelemetryLogger())
-            using (NetworkReceiver rx = new NetworkReceiver())
+            using (FlightSimulator sim = new FlightSimulator())
             {
-                logger.StartRecording(outDir, LogFileFormat.Both, "SelfTest " + proto.ToUpperInvariant());
+                logger.StartRecording(outDir, LogFileFormat.Both, "SelfTest NRF24+GY271");
+                if (parsed != null) logger.WritePacket(parsed);
 
-                rx.PacketReceived += delegate(TelemetryPacket pkt)
+                sim.PacketGenerated += delegate(TelemetryPacket pkt)
                 {
                     logger.WritePacket(pkt);
                     int c = Interlocked.Increment(ref rxCount);
                     if (c == 3)
                     {
-                        rx.SendCommand("TARE");
-                        rx.SendCommand("RATE:20");
+                        sim.HandleCommand("TARE");
+                        sim.HandleCommand("CALIB");
+                        sim.HandleCommand("MAGCAL");
+                        sim.HandleCommand("PA:MAX");
+                        sim.HandleCommand("RATE:20");
                     }
-                    if (c >= targetCount)
-                    {
-                        doneEvt.Set();
-                    }
+                    if (c >= 15) doneEvt.Set();
                 };
-                rx.AckReceived += delegate(string ack)
+                sim.AckGenerated += delegate(string a)
                 {
-                    lock (acks) { acks.Add(ack); }
-                };
-                rx.ErrorOccurred += delegate(string err)
-                {
-                    lock (errors) { errors.Add(err); }
+                    lock (acks) { acks.Add(a); }
                 };
 
-                rx.Start(mode, host, port);
-                bool completed = doneEvt.WaitOne(12000);
-                Thread.Sleep(250);
-                rx.Stop();
+                sim.Start(20);
+                bool completed = doneEvt.WaitOne(8000);
+                Thread.Sleep(100);
+                sim.Stop();
 
                 string csvPath = logger.CurrentCsvPath;
                 string txtPath = logger.CurrentTxtPath;
                 long written = logger.PacketsWritten;
                 logger.StopRecording();
 
-                bool csvOk = !string.IsNullOrEmpty(csvPath) && File.Exists(csvPath);
-                bool txtOk = !string.IsNullOrEmpty(txtPath) && File.Exists(txtPath);
-                int csvLines = csvOk ? File.ReadAllLines(csvPath).Length : 0;
-                int txtLines = txtOk ? File.ReadAllLines(txtPath).Length : 0;
+                string[] csvLines = File.Exists(csvPath) ? File.ReadAllLines(csvPath) : new string[0];
+                string[] txtLines = File.Exists(txtPath) ? File.ReadAllLines(txtPath) : new string[0];
+                int csvCols = csvLines.Length > 0 ? csvLines[0].Split(',').Length : 0;
+                int rowCols = csvLines.Length > 1 ? csvLines[1].Split(',').Length : 0;
 
-                bool passed = completed && rxCount >= targetCount && written >= targetCount &&
-                              csvOk && txtOk && csvLines >= targetCount + 1 && txtLines >= targetCount + 10;
+                bool passed = fieldsOk && completed && rxCount >= 15 && written >= 16 &&
+                              acks.Count == 5 && csvCols == 35 && rowCols == 35 &&
+                              csvLines.Length >= 17 && txtLines.Length >= 26;
 
                 using (StreamWriter sw = new StreamWriter(reportPath, false))
                 {
                     sw.WriteLine("PASSED=" + passed);
-                    sw.WriteLine("MODE=" + mode);
-                    sw.WriteLine("RECEIVED=" + rxCount);
-                    sw.WriteLine("WRITTEN=" + written);
-                    sw.WriteLine("CSV_PATH=" + csvPath);
-                    sw.WriteLine("CSV_LINES=" + csvLines);
-                    sw.WriteLine("TXT_PATH=" + txtPath);
-                    sw.WriteLine("TXT_LINES=" + txtLines);
+                    sw.WriteLine("FIELDS_OK=" + fieldsOk);
+                    sw.WriteLine("CSV_COLS=" + csvCols + " ROW_COLS=" + rowCols);
+                    sw.WriteLine("RECEIVED=" + rxCount + " WRITTEN=" + written);
                     sw.WriteLine("ACKS=" + acks.Count);
                     for (int i = 0; i < acks.Count; i++) sw.WriteLine("  ACK: " + acks[i]);
-                    sw.WriteLine("ERRORS=" + errors.Count);
-                    for (int i = 0; i < errors.Count; i++) sw.WriteLine("  ERR: " + errors[i]);
+                    sw.WriteLine("CSV_PATH=" + csvPath);
+                    sw.WriteLine("TXT_PATH=" + txtPath);
                 }
 
                 return passed ? 0 : 1;

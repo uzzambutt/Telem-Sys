@@ -23,12 +23,13 @@ namespace UavGroundStation
         private DateTime _sessionStart;
         private long _packetsWritten;
 
-        // Session summary stats for TXT footer
         private double _minAgl;
         private double _maxAgl;
         private double _maxG;
         private double _sumBmpTemp;
         private double _sumHumidity;
+        private double _sumMagB;
+        private double _sumLqi;
 
         public bool IsRecording
         {
@@ -97,6 +98,8 @@ namespace UavGroundStation
                 _maxG = 0.0;
                 _sumBmpTemp = 0.0;
                 _sumHumidity = 0.0;
+                _sumMagB = 0.0;
+                _sumLqi = 0.0;
                 _isRecording = true;
             }
         }
@@ -127,6 +130,8 @@ namespace UavGroundStation
                 if (pkt.TotalG > _maxG) _maxG = pkt.TotalG;
                 _sumBmpTemp += pkt.BmpTempC;
                 _sumHumidity += pkt.HumidityPct;
+                _sumMagB += pkt.MagFieldUt;
+                _sumLqi += pkt.RfLqiPct;
             }
         }
 
@@ -147,7 +152,7 @@ namespace UavGroundStation
                 try
                 {
                     WriteTxtFooter(_txtWriter, _sessionStart, DateTime.Now, _packetsWritten,
-                                   _minAgl, _maxAgl, _maxG, _sumBmpTemp, _sumHumidity);
+                                   _minAgl, _maxAgl, _maxG, _sumBmpTemp, _sumHumidity, _sumMagB, _sumLqi);
                     _txtWriter.Flush();
                 }
                 catch { }
@@ -198,6 +203,8 @@ namespace UavGroundStation
                     double maxG = 0.0;
                     double sumBmpT = 0.0;
                     double sumHum = 0.0;
+                    double sumMagB = 0.0;
+                    double sumLqi = 0.0;
 
                     for (int i = 0; i < packets.Count; i++)
                     {
@@ -208,9 +215,11 @@ namespace UavGroundStation
                         if (p.TotalG > maxG) maxG = p.TotalG;
                         sumBmpT += p.BmpTempC;
                         sumHum += p.HumidityPct;
+                        sumMagB += p.MagFieldUt;
+                        sumLqi += p.RfLqiPct;
                     }
 
-                    WriteTxtFooter(sw, start, end, packets.Count, minAgl, maxAgl, maxG, sumBmpT, sumHum);
+                    WriteTxtFooter(sw, start, end, packets.Count, minAgl, maxAgl, maxG, sumBmpT, sumHum, sumMagB, sumLqi);
                 }
                 sw.Flush();
             }
@@ -219,13 +228,13 @@ namespace UavGroundStation
         private static void WriteTxtBanner(StreamWriter sw, DateTime startTime, string sourceDescription)
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
-            string line = new string('=', 194);
-            string dash = new string('-', 194);
+            string line = new string('=', 178);
+            string dash = new string('-', 178);
             sw.WriteLine(line);
-            sw.WriteLine("  ESP32 UAV TELEMETRY GROUND STATION - FLIGHT LOG (BMP280 + DHT11 + MPU6050)");
+            sw.WriteLine("  ESP32 UAV TELEMETRY GROUND STATION - FLIGHT LOG (BMP280 + DHT11 + MPU6050 + GY-271 | NRF24L01+ PA+LNA)");
             sw.WriteLine("  Session Start : " + startTime.ToString("yyyy-MM-dd HH:mm:ss", inv));
-            sw.WriteLine("  Link Source   : " + (string.IsNullOrEmpty(sourceDescription) ? "Wi-Fi" : sourceDescription));
-            sw.WriteLine("  Health Legend : B=BMP280 OK, D=DHT11 OK, M=MPU6050 OK ('-' = sensor fault/stale)");
+            sw.WriteLine("  Link Source   : " + (string.IsNullOrEmpty(sourceDescription) ? "ESP32 NRF24L01+ USB Bridge" : sourceDescription));
+            sw.WriteLine("  Health Legend : B=BMP280, D=DHT11, M=MPU6050, G=GY-271 ('-' = sensor fault/stale) | RPD: HI=>-64dBm, LO=<-64dBm");
             sw.WriteLine(line);
             sw.WriteLine(TelemetryPacket.TxtColumnsHeader);
             sw.WriteLine(dash);
@@ -233,10 +242,10 @@ namespace UavGroundStation
 
         private static void WriteTxtFooter(StreamWriter sw, DateTime start, DateTime end, long count,
                                            double minAgl, double maxAgl, double maxG,
-                                           double sumBmpT, double sumHum)
+                                           double sumBmpT, double sumHum, double sumMagB, double sumLqi)
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
-            string line = new string('=', 194);
+            string line = new string('=', 178);
             TimeSpan dur = end - start;
             if (dur.TotalSeconds < 0) dur = TimeSpan.Zero;
 
@@ -247,10 +256,11 @@ namespace UavGroundStation
             sw.WriteLine(string.Format(inv, "  Total Packets : {0}", count));
             if (count > 0)
             {
-                sw.WriteLine(string.Format(inv, "  Altitude AGL  : Min = {0:F2} m | Max = {1:F2} m", minAgl, maxAgl));
-                sw.WriteLine(string.Format(inv, "  Peak G-Force  : {0:F2} g", maxG));
-                sw.WriteLine(string.Format(inv, "  Avg BMP Temp  : {0:F2} C | Avg Humidity : {1:F1} %",
+                sw.WriteLine(string.Format(inv, "  Altitude AGL  : Min = {0:F2} m | Max = {1:F2} m | Peak G-Force = {2:F2} g", minAgl, maxAgl, maxG));
+                sw.WriteLine(string.Format(inv, "  Environment   : Avg BMP Temp = {0:F2} C | Avg Humidity = {1:F1} %",
                              sumBmpT / count, sumHum / count));
+                sw.WriteLine(string.Format(inv, "  Mag & RF Link : Avg |B| = {0:F1} uT | Avg RF LQI = {1:F1} %",
+                             sumMagB / count, sumLqi / count));
             }
             sw.WriteLine(line);
         }

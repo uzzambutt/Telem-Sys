@@ -18,13 +18,14 @@ namespace UavGroundStation
         private static readonly Color TextPrimary = Color.FromArgb(236, 242, 248);
         private static readonly Color TextMuted = Color.FromArgb(139, 152, 169);
         private static readonly Color AccentCyan = Color.FromArgb(56, 189, 248);
+        private static readonly Color AccentTeal = Color.FromArgb(45, 212, 191);
         private static readonly Color AccentGreen = Color.FromArgb(34, 197, 94);
         private static readonly Color AccentRed = Color.FromArgb(239, 68, 68);
         private static readonly Color AccentAmber = Color.FromArgb(245, 158, 11);
         private static readonly Color AccentPurple = Color.FromArgb(192, 132, 252);
 
         // Backend subsystems
-        private readonly NetworkReceiver _receiver = new NetworkReceiver();
+        private readonly SerialReceiver _serial = new SerialReceiver();
         private readonly FlightSimulator _simulator = new FlightSimulator();
         private readonly TelemetryLogger _logger = new TelemetryLogger();
 
@@ -42,10 +43,10 @@ namespace UavGroundStation
         private DateTime _lastPacketUtc = DateTime.MinValue;
         private TelemetryPacket _latestPacket;
 
-        // Top Connection Bar Controls
-        private ComboBox _cmbProtocol;
-        private TextBox _txtIp;
-        private TextBox _txtPort;
+        // Top Connection Bar Controls (ESP32 NRF24L01+ USB Bridge)
+        private ComboBox _cmbComPort;
+        private Button _btnRefreshPorts;
+        private ComboBox _cmbBaud;
         private Button _btnConnect;
         private Button _btnSim;
         private Label _lblLinkBadge;
@@ -53,8 +54,9 @@ namespace UavGroundStation
         private Label _lblHealthBmp;
         private Label _lblHealthDht;
         private Label _lblHealthMpu;
+        private Label _lblHealthMag;
 
-        // Recording & Command Bar Controls
+        // Recording & NRF24 Command Bar Controls
         private ComboBox _cmbLogFormat;
         private Button _btnRecord;
         private Button _btnExport;
@@ -65,7 +67,10 @@ namespace UavGroundStation
         private Label _lblRecStatus;
 
         private Button _btnTare;
-        private Button _btnCalib;
+        private Button _btnCalibImu;
+        private Button _btnCalibMag;
+        private ComboBox _cmbPaLevel;
+        private Button _btnSetPa;
         private ComboBox _cmbRate;
         private Button _btnSetRate;
         private Button _btnClear;
@@ -77,19 +82,24 @@ namespace UavGroundStation
         private Label _valPressure;
         private Label _valVspeed;
         private Label _valBmpTemp;
+
         private Label _valDhtTemp;
         private Label _valHumidity;
         private Label _valDewPoint;
+
         private Label _valRollPitchYaw;
         private Label _valAccel;
         private Label _valGyro;
-        private Label _valTotalG;
-        private Label _valImuTemp;
+        private Label _valTotalGImuT;
+
+        private Label _valHeading;
+        private Label _valMagXyz;
+        private Label _valMagField;
 
         // Right Column Charts & Console
         private TelemetryChart _chartAlt;
         private TelemetryChart _chartAttitude;
-        private TelemetryChart _chartAccel;
+        private TelemetryChart _chartMag;
         private TelemetryChart _chartEnv;
         private RichTextBox _txtConsole;
         private CheckBox _chkPauseConsole;
@@ -111,9 +121,9 @@ namespace UavGroundStation
 
         public MainForm()
         {
-            Text = "ESP32 UAV Telemetry Ground Station  |  BMP280 + DHT11 + MPU6050";
-            Size = new Size(1380, 860);
-            MinimumSize = new Size(1160, 720);
+            Text = "ESP32 UAV Telemetry Ground Station  |  NRF24L01+ PA+LNA  |  BMP280 + DHT11 + MPU6050 + GY-271";
+            Size = new Size(1420, 880);
+            MinimumSize = new Size(1220, 740);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = BgWindow;
             ForeColor = TextPrimary;
@@ -121,18 +131,18 @@ namespace UavGroundStation
 
             BuildLayout();
             WireEvents();
+            RefreshComPorts();
 
             _uiTimer = new System.Windows.Forms.Timer();
-            _uiTimer.Interval = 60; // ~16 FPS smooth UI refresh
+            _uiTimer.Interval = 60;
             _uiTimer.Tick += OnUiTick;
             _uiTimer.Start();
 
-            AppendConsole("Ground Station ready. Connect your PC to ESP32 Wi-Fi ('UAV_Telemetry_AP') and click Connect, or click 'Demo Flight' to test immediately.", AccentCyan);
+            AppendConsole("Ground Station ready. Plug in your Ground Station ESP32 (NRF24L01+ RX), select its COM port, and click 'Connect USB' — or click 'Demo Flight' to test immediately.", AccentCyan);
         }
 
         private void BuildLayout()
         {
-            // Root vertical layout: Top Connection Bar | Recording & Cmd Bar | Main Split Area
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
             root.ColumnCount = 1;
@@ -144,144 +154,160 @@ namespace UavGroundStation
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(root);
 
-            // --- ROW 0: Connection & Health Toolbar ---
+            // --- ROW 0: USB Serial (ESP32 NRF24 Receiver) Connection & Sensor Health ---
             Panel connBar = CreateBarPanel();
             root.Controls.Add(connBar, 0, 0);
 
             int x = 10;
-            connBar.Controls.Add(MakeBarLabel("Protocol:", x, 14)); x += 58;
-            _cmbProtocol = MakeDarkCombo(x, 10, 96, new string[] { "Wi-Fi UDP", "Wi-Fi TCP" }, 0);
-            connBar.Controls.Add(_cmbProtocol); x += 104;
+            connBar.Controls.Add(MakeBarLabel("RX COM Port:", x, 14)); x += 78;
+            _cmbComPort = new ComboBox();
+            _cmbComPort.DropDownStyle = ComboBoxStyle.DropDown;
+            _cmbComPort.FlatStyle = FlatStyle.Flat;
+            _cmbComPort.BackColor = BgInput;
+            _cmbComPort.ForeColor = TextPrimary;
+            _cmbComPort.Font = new Font("Consolas", 9.0f);
+            _cmbComPort.SetBounds(x, 10, 86, 25);
+            connBar.Controls.Add(_cmbComPort); x += 90;
 
-            connBar.Controls.Add(MakeBarLabel("ESP32 IP:", x, 14)); x += 62;
-            _txtIp = MakeDarkTextBox(x, 10, 114, "192.168.4.1");
-            connBar.Controls.Add(_txtIp); x += 122;
+            _btnRefreshPorts = MakeActionButton("\u21BB", x, 9, 30, 27, Color.FromArgb(51, 65, 85));
+            connBar.Controls.Add(_btnRefreshPorts); x += 36;
 
-            connBar.Controls.Add(MakeBarLabel("Port:", x, 14)); x += 36;
-            _txtPort = MakeDarkTextBox(x, 10, 56, "4210");
-            connBar.Controls.Add(_txtPort); x += 64;
+            connBar.Controls.Add(MakeBarLabel("Baud:", x, 14)); x += 38;
+            _cmbBaud = MakeDarkCombo(x, 10, 82, new string[] { "115200", "230400", "500000", "921600" }, 0);
+            connBar.Controls.Add(_cmbBaud); x += 88;
 
-            _btnConnect = MakeActionButton("Connect Wi-Fi", x, 8, 114, 30, Color.FromArgb(14, 116, 144));
-            connBar.Controls.Add(_btnConnect); x += 122;
+            _btnConnect = MakeActionButton("Connect USB", x, 8, 106, 30, Color.FromArgb(14, 116, 144));
+            connBar.Controls.Add(_btnConnect); x += 112;
 
-            _btnSim = MakeActionButton("Demo Flight", x, 8, 102, 30, Color.FromArgb(67, 56, 202));
-            connBar.Controls.Add(_btnSim); x += 114;
+            _btnSim = MakeActionButton("Demo Flight", x, 8, 96, 30, Color.FromArgb(67, 56, 202));
+            connBar.Controls.Add(_btnSim); x += 104;
 
             _lblLinkBadge = new Label();
-            _lblLinkBadge.Text = "● DISCONNECTED";
-            _lblLinkBadge.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            _lblLinkBadge.Text = "\u25CF DISCONNECTED";
+            _lblLinkBadge.Font = new Font("Segoe UI", 8.2f, FontStyle.Bold);
             _lblLinkBadge.ForeColor = TextMuted;
             _lblLinkBadge.BackColor = Color.FromArgb(30, 38, 48);
             _lblLinkBadge.TextAlign = ContentAlignment.MiddleCenter;
-            _lblLinkBadge.SetBounds(x, 10, 132, 26);
-            connBar.Controls.Add(_lblLinkBadge); x += 140;
+            _lblLinkBadge.SetBounds(x, 10, 126, 26);
+            connBar.Controls.Add(_lblLinkBadge); x += 132;
 
             _lblStats = new Label();
-            _lblStats.Text = "PKTS: 0  |  LOSS: 0  |  0.0 Hz  |  RSSI: -- dBm";
-            _lblStats.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
+            _lblStats.Text = "PKTS: 0 | LOSS: 0 | 0.0Hz | LQI: --% | RF: --";
+            _lblStats.Font = new Font("Consolas", 8.2f, FontStyle.Bold);
             _lblStats.ForeColor = TextMuted;
             _lblStats.AutoSize = true;
             _lblStats.Location = new Point(x, 15);
             connBar.Controls.Add(_lblStats);
 
-            // Right-aligned sensor health pills
+            // Right-aligned 4 sensor health pills (BMP280, DHT11, MPU6050, GY-271)
             FlowLayoutPanel healthFlow = new FlowLayoutPanel();
             healthFlow.Dock = DockStyle.Right;
-            healthFlow.Width = 225;
-            healthFlow.Padding = new Padding(0, 10, 8, 0);
+            healthFlow.Width = 276;
+            healthFlow.Padding = new Padding(0, 10, 6, 0);
             healthFlow.FlowDirection = FlowDirection.RightToLeft;
             healthFlow.BackColor = Color.Transparent;
             connBar.Controls.Add(healthFlow);
 
+            _lblHealthMag = MakeHealthPill("GY-271");
             _lblHealthMpu = MakeHealthPill("MPU6050");
             _lblHealthDht = MakeHealthPill("DHT11");
             _lblHealthBmp = MakeHealthPill("BMP280");
+            healthFlow.Controls.Add(_lblHealthMag);
             healthFlow.Controls.Add(_lblHealthMpu);
             healthFlow.Controls.Add(_lblHealthDht);
             healthFlow.Controls.Add(_lblHealthBmp);
 
-            // --- ROW 1: CSV / TXT Logging & Remote Command Bar ---
+            // --- ROW 1: CSV / TXT Logging & Remote NRF24 ACK Commands ---
             Panel logBar = CreateBarPanel();
             root.Controls.Add(logBar, 0, 1);
 
             x = 10;
-            logBar.Controls.Add(MakeBarLabel("Save Format:", x, 14)); x += 80;
-            _cmbLogFormat = MakeDarkCombo(x, 10, 128, new string[] { "CSV + TXT (Both)", "CSV Only (.csv)", "TXT Only (.txt)" }, 0);
-            logBar.Controls.Add(_cmbLogFormat); x += 136;
+            _cmbLogFormat = MakeDarkCombo(x, 10, 122, new string[] { "CSV + TXT (Both)", "CSV Only (.csv)", "TXT Only (.txt)" }, 0);
+            logBar.Controls.Add(_cmbLogFormat); x += 128;
 
-            _btnRecord = MakeActionButton("● Start Recording", x, 8, 134, 30, Color.FromArgb(21, 128, 61));
-            logBar.Controls.Add(_btnRecord); x += 140;
+            _btnRecord = MakeActionButton("\u25CF Record", x, 8, 92, 30, Color.FromArgb(21, 128, 61));
+            logBar.Controls.Add(_btnRecord); x += 98;
 
-            _btnExport = MakeActionButton("Export CSV/TXT...", x, 8, 126, 30, Color.FromArgb(51, 65, 85));
-            logBar.Controls.Add(_btnExport); x += 134;
+            _btnExport = MakeActionButton("Export...", x, 8, 76, 30, Color.FromArgb(51, 65, 85));
+            logBar.Controls.Add(_btnExport); x += 82;
 
             _chkAutoRecord = new CheckBox();
-            _chkAutoRecord.Text = "Auto-Log";
+            _chkAutoRecord.Text = "Auto";
             _chkAutoRecord.ForeColor = TextMuted;
             _chkAutoRecord.AutoSize = true;
             _chkAutoRecord.Location = new Point(x, 14);
-            logBar.Controls.Add(_chkAutoRecord); x += 82;
+            logBar.Controls.Add(_chkAutoRecord); x += 56;
 
             string defaultLogs = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "telemetry_logs");
-            _txtLogFolder = MakeDarkTextBox(x, 10, 185, defaultLogs);
-            logBar.Controls.Add(_txtLogFolder); x += 190;
+            _txtLogFolder = MakeDarkTextBox(x, 10, 152, defaultLogs);
+            logBar.Controls.Add(_txtLogFolder); x += 156;
 
-            _btnBrowseFolder = MakeActionButton("...", x, 9, 30, 28, Color.FromArgb(51, 65, 85));
-            logBar.Controls.Add(_btnBrowseFolder); x += 35;
+            _btnBrowseFolder = MakeActionButton("...", x, 9, 28, 28, Color.FromArgb(51, 65, 85));
+            logBar.Controls.Add(_btnBrowseFolder); x += 32;
 
-            _btnOpenFolder = MakeActionButton("Open Folder", x, 9, 90, 28, Color.FromArgb(51, 65, 85));
-            logBar.Controls.Add(_btnOpenFolder); x += 98;
+            _btnOpenFolder = MakeActionButton("Open", x, 9, 52, 28, Color.FromArgb(51, 65, 85));
+            logBar.Controls.Add(_btnOpenFolder); x += 58;
 
             _lblRecStatus = new Label();
             _lblRecStatus.Text = "Idle";
-            _lblRecStatus.Font = new Font("Consolas", 8.2f, FontStyle.Bold);
+            _lblRecStatus.Font = new Font("Consolas", 8.0f, FontStyle.Bold);
             _lblRecStatus.ForeColor = TextMuted;
             _lblRecStatus.AutoSize = true;
             _lblRecStatus.Location = new Point(x, 15);
             logBar.Controls.Add(_lblRecStatus);
 
-            // Right-aligned ESP32 UAV Commands
+            // Right-aligned NRF24L01+ Remote Commands (via Ground ESP32 ACK Payloads)
             FlowLayoutPanel cmdFlow = new FlowLayoutPanel();
             cmdFlow.Dock = DockStyle.Right;
-            cmdFlow.Width = 370;
-            cmdFlow.Padding = new Padding(0, 8, 8, 0);
+            cmdFlow.Width = 576;
+            cmdFlow.Padding = new Padding(0, 8, 6, 0);
             cmdFlow.FlowDirection = FlowDirection.RightToLeft;
             cmdFlow.BackColor = Color.Transparent;
             logBar.Controls.Add(cmdFlow);
 
-            _btnClear = MakeActionButton("Clear", 0, 0, 56, 28, Color.FromArgb(71, 85, 105));
-            _btnSetRate = MakeActionButton("Set Hz", 0, 0, 58, 28, Color.FromArgb(51, 65, 85));
-            _cmbRate = MakeDarkCombo(0, 0, 62, new string[] { "2", "5", "10", "20" }, 2);
-            _cmbRate.Margin = new Padding(3, 2, 3, 0);
-            _btnCalib = MakeActionButton("Calib IMU", 0, 0, 76, 28, Color.FromArgb(146, 64, 14));
-            _btnTare = MakeActionButton("Tare Alt", 0, 0, 70, 28, Color.FromArgb(30, 64, 175));
+            _btnClear = MakeActionButton("Clear", 0, 0, 50, 28, Color.FromArgb(71, 85, 105));
+            _btnSetRate = MakeActionButton("Set Hz", 0, 0, 52, 28, Color.FromArgb(51, 65, 85));
+            _cmbRate = MakeDarkCombo(0, 0, 50, new string[] { "2", "5", "10", "20" }, 2);
+            _cmbRate.Margin = new Padding(2, 2, 2, 0);
+
+            _btnSetPa = MakeActionButton("Set PA", 0, 0, 52, 28, Color.FromArgb(15, 118, 110));
+            _cmbPaLevel = MakeDarkCombo(0, 0, 62, new string[] { "LOW", "HIGH", "MAX", "MIN" }, 0);
+            _cmbPaLevel.Margin = new Padding(2, 2, 2, 0);
+
+            _btnCalibMag = MakeActionButton("Calib Mag", 0, 0, 74, 28, Color.FromArgb(13, 148, 136));
+            _btnCalibImu = MakeActionButton("Calib IMU", 0, 0, 72, 28, Color.FromArgb(146, 64, 14));
+            _btnTare = MakeActionButton("Tare Alt", 0, 0, 66, 28, Color.FromArgb(30, 64, 175));
 
             cmdFlow.Controls.Add(_btnClear);
             cmdFlow.Controls.Add(_btnSetRate);
             cmdFlow.Controls.Add(_cmbRate);
-            cmdFlow.Controls.Add(_btnCalib);
+            cmdFlow.Controls.Add(_btnSetPa);
+            cmdFlow.Controls.Add(_cmbPaLevel);
+            cmdFlow.Controls.Add(_btnCalibMag);
+            cmdFlow.Controls.Add(_btnCalibImu);
             cmdFlow.Controls.Add(_btnTare);
 
-            // --- ROW 2: Main Telemetry Body (Left Instruments + Right Charts/Console) ---
+            // --- ROW 2: Main Dashboard Body ---
             TableLayoutPanel body = new TableLayoutPanel();
             body.Dock = DockStyle.Fill;
             body.ColumnCount = 2;
             body.RowCount = 1;
             body.Margin = new Padding(0, 6, 0, 0);
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 368));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 378));
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.Controls.Add(body, 0, 2);
 
-            // Left Column: Attitude Indicator + 3 Sensor Cards
+            // Left Column: Primary Flight Display + 4 Sensor Cards
             TableLayoutPanel leftCol = new TableLayoutPanel();
             leftCol.Dock = DockStyle.Fill;
             leftCol.ColumnCount = 1;
-            leftCol.RowCount = 4;
+            leftCol.RowCount = 5;
             leftCol.Margin = new Padding(0, 0, 8, 0);
             leftCol.RowStyles.Add(new RowStyle(SizeType.Absolute, 232));
-            leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
-            leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 25));
-            leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
+            leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 29));
+            leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 19));
+            leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 28));
+            leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 24));
             body.Controls.Add(leftCol, 0, 0);
 
             _attitude = new AttitudeIndicator();
@@ -289,9 +315,9 @@ namespace UavGroundStation
             _attitude.Margin = new Padding(0, 0, 0, 6);
             leftCol.Controls.Add(_attitude, 0, 0);
 
-            // Card 1: BMP280 Barometer & Altimeter
-            Panel bmpCard = CreateSensorCard("BMP280  —  BAROMETER & ALTIMETER", AccentCyan);
-            bmpCard.Margin = new Padding(0, 0, 0, 6);
+            // Card 1: BMP280
+            Panel bmpCard = CreateSensorCard("BMP280  \u2014  BAROMETER & ALTIMETER", AccentCyan);
+            bmpCard.Margin = new Padding(0, 0, 0, 5);
             leftCol.Controls.Add(bmpCard, 0, 1);
             TableLayoutPanel bmpGrid = CreateReadoutGrid(5);
             bmpCard.Controls.Add(bmpGrid);
@@ -301,36 +327,45 @@ namespace UavGroundStation
             _valVspeed = AddMetricRow(bmpGrid, 3, "Vertical Speed", "+0.00 m/s", AccentGreen, false);
             _valBmpTemp = AddMetricRow(bmpGrid, 4, "BMP280 Temp", "0.00 \u00B0C", AccentAmber, false);
 
-            // Card 2: DHT11 Climate Sensor
-            Panel dhtCard = CreateSensorCard("DHT11  —  AMBIENT ENVIRONMENT", Color.FromArgb(45, 212, 191));
-            dhtCard.Margin = new Padding(0, 0, 0, 6);
+            // Card 2: DHT11
+            Panel dhtCard = CreateSensorCard("DHT11  \u2014  AMBIENT ENVIRONMENT", Color.FromArgb(251, 146, 60));
+            dhtCard.Margin = new Padding(0, 0, 0, 5);
             leftCol.Controls.Add(dhtCard, 0, 2);
             TableLayoutPanel dhtGrid = CreateReadoutGrid(3);
             dhtCard.Controls.Add(dhtGrid);
             _valDhtTemp = AddMetricRow(dhtGrid, 0, "Ambient Temp", "0.0 \u00B0C", Color.FromArgb(251, 146, 60), true);
-            _valHumidity = AddMetricRow(dhtGrid, 1, "Rel. Humidity", "0.0 %", Color.FromArgb(45, 212, 191), true);
+            _valHumidity = AddMetricRow(dhtGrid, 1, "Rel. Humidity", "0.0 %", AccentTeal, true);
             _valDewPoint = AddMetricRow(dhtGrid, 2, "Dew Point", "0.0 \u00B0C", TextMuted, false);
 
-            // Card 3: MPU6050 6-Axis IMU
-            Panel mpuCard = CreateSensorCard("MPU6050  —  6-AXIS INERTIAL UNIT", AccentPurple);
-            mpuCard.Margin = new Padding(0);
+            // Card 3: MPU6050
+            Panel mpuCard = CreateSensorCard("MPU6050  \u2014  6-AXIS IMU", AccentPurple);
+            mpuCard.Margin = new Padding(0, 0, 0, 5);
             leftCol.Controls.Add(mpuCard, 0, 3);
-            TableLayoutPanel mpuGrid = CreateReadoutGrid(5);
+            TableLayoutPanel mpuGrid = CreateReadoutGrid(4);
             mpuCard.Controls.Add(mpuGrid);
             _valRollPitchYaw = AddMetricRow(mpuGrid, 0, "R / P / Y (\u00B0)", "0.0 / 0.0 / 0.0", AccentGreen, false);
             _valAccel = AddMetricRow(mpuGrid, 1, "Accel XYZ (g)", "0.00 / 0.00 / 1.00", TextPrimary, false);
             _valGyro = AddMetricRow(mpuGrid, 2, "Gyro XYZ (\u00B0/s)", "0.0 / 0.0 / 0.0", TextPrimary, false);
-            _valTotalG = AddMetricRow(mpuGrid, 3, "Total G-Load", "1.00 g", AccentCyan, true);
-            _valImuTemp = AddMetricRow(mpuGrid, 4, "IMU Die Temp", "0.0 \u00B0C", TextMuted, false);
+            _valTotalGImuT = AddMetricRow(mpuGrid, 3, "G-Load / Temp", "1.00 g  |  0.0 \u00B0C", AccentCyan, false);
 
-            // Right Column: 2x2 Charts (Top 72%) + Raw Telemetry Console (Bottom 28%)
+            // Card 4: GY-271 Magnetometer
+            Panel magCard = CreateSensorCard("GY-271  \u2014  MAGNETOMETER / COMPASS", AccentTeal);
+            magCard.Margin = new Padding(0);
+            leftCol.Controls.Add(magCard, 0, 4);
+            TableLayoutPanel magGrid = CreateReadoutGrid(3);
+            magCard.Controls.Add(magGrid);
+            _valHeading = AddMetricRow(magGrid, 0, "Mag Heading", "000.0\u00B0 (N)", AccentTeal, true);
+            _valMagXyz = AddMetricRow(magGrid, 1, "Mag XYZ (\u00B5T)", "0.0 / 0.0 / 0.0", TextPrimary, false);
+            _valMagField = AddMetricRow(magGrid, 2, "Field |B| / IC", "0.0 \u00B5T  (QMC)", TextMuted, false);
+
+            // Right Column: 2x2 Charts + Console
             TableLayoutPanel rightCol = new TableLayoutPanel();
             rightCol.Dock = DockStyle.Fill;
             rightCol.ColumnCount = 1;
             rightCol.RowCount = 2;
             rightCol.Margin = new Padding(0);
-            rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 73));
-            rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 27));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 74));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 26));
             body.Controls.Add(rightCol, 1, 0);
 
             TableLayoutPanel chartGrid = new TableLayoutPanel();
@@ -350,25 +385,25 @@ namespace UavGroundStation
             _chartAlt.Margin = new Padding(0, 0, 6, 6);
             chartGrid.Controls.Add(_chartAlt, 0, 0);
 
-            _chartAttitude = new TelemetryChart("ATTITUDE — ROLL & PITCH (MPU6050)", 150, 20.0);
+            _chartAttitude = new TelemetryChart("ATTITUDE \u2014 ROLL & PITCH (MPU6050)", 150, 20.0);
             _chartAttitude.AddSeries("Roll", "\u00B0", Color.FromArgb(52, 211, 153));
             _chartAttitude.AddSeries("Pitch", "\u00B0", AccentAmber);
             _chartAttitude.Dock = DockStyle.Fill;
             _chartAttitude.Margin = new Padding(0, 0, 0, 6);
             chartGrid.Controls.Add(_chartAttitude, 1, 0);
 
-            _chartAccel = new TelemetryChart("ACCELERATION XYZ (MPU6050)", 150, 1.5);
-            _chartAccel.AddSeries("Ax", "g", Color.FromArgb(248, 113, 113));
-            _chartAccel.AddSeries("Ay", "g", Color.FromArgb(96, 165, 250));
-            _chartAccel.AddSeries("Az", "g", AccentPurple);
-            _chartAccel.Dock = DockStyle.Fill;
-            _chartAccel.Margin = new Padding(0, 0, 6, 0);
-            chartGrid.Controls.Add(_chartAccel, 0, 1);
+            _chartMag = new TelemetryChart("MAGNETOMETER XYZ (GY-271)", 150, 20.0);
+            _chartMag.AddSeries("Mx", "\u00B5T", Color.FromArgb(248, 113, 113));
+            _chartMag.AddSeries("My", "\u00B5T", Color.FromArgb(96, 165, 250));
+            _chartMag.AddSeries("Mz", "\u00B5T", AccentTeal);
+            _chartMag.Dock = DockStyle.Fill;
+            _chartMag.Margin = new Padding(0, 0, 6, 0);
+            chartGrid.Controls.Add(_chartMag, 0, 1);
 
             _chartEnv = new TelemetryChart("TEMP & HUMIDITY (BMP280 + DHT11)", 150, 10.0);
             _chartEnv.AddSeries("BmpT", "\u00B0C", Color.FromArgb(251, 146, 60));
             _chartEnv.AddSeries("DhtT", "\u00B0C", Color.FromArgb(244, 114, 182));
-            _chartEnv.AddSeries("Hum", "%", Color.FromArgb(45, 212, 191));
+            _chartEnv.AddSeries("Hum", "%", AccentTeal);
             _chartEnv.Dock = DockStyle.Fill;
             _chartEnv.Margin = new Padding(0);
             chartGrid.Controls.Add(_chartEnv, 1, 1);
@@ -388,7 +423,7 @@ namespace UavGroundStation
             consoleCard.Controls.Add(consoleHeader);
 
             Label conTitle = new Label();
-            conTitle.Text = "LIVE TELEMETRY STREAM & SYSTEM LOG";
+            conTitle.Text = "LIVE NRF24L01+ TELEMETRY STREAM & SYSTEM LOG";
             conTitle.Font = new Font("Segoe UI", 8.2f, FontStyle.Bold);
             conTitle.ForeColor = TextMuted;
             conTitle.AutoSize = true;
@@ -408,7 +443,7 @@ namespace UavGroundStation
             _txtConsole.Dock = DockStyle.Fill;
             _txtConsole.BackColor = Color.FromArgb(11, 15, 20);
             _txtConsole.ForeColor = Color.FromArgb(196, 210, 226);
-            _txtConsole.Font = new Font("Consolas", 8.4f);
+            _txtConsole.Font = new Font("Consolas", 8.3f);
             _txtConsole.BorderStyle = BorderStyle.None;
             _txtConsole.ReadOnly = true;
             _txtConsole.WordWrap = false;
@@ -418,14 +453,7 @@ namespace UavGroundStation
 
         private void WireEvents()
         {
-            _cmbProtocol.SelectedIndexChanged += delegate
-            {
-                if (!_receiver.IsRunning)
-                {
-                    _txtPort.Text = (_cmbProtocol.SelectedIndex == 0) ? "4210" : "4211";
-                }
-            };
-
+            _btnRefreshPorts.Click += delegate { RefreshComPorts(); };
             _btnConnect.Click += OnConnectClick;
             _btnSim.Click += OnSimClick;
             _btnRecord.Click += OnRecordClick;
@@ -434,7 +462,17 @@ namespace UavGroundStation
             _btnOpenFolder.Click += OnOpenFolderClick;
 
             _btnTare.Click += delegate { SendUavCommand("TARE"); };
-            _btnCalib.Click += delegate { SendUavCommand("CALIB"); };
+            _btnCalibImu.Click += delegate { SendUavCommand("CALIB"); };
+            _btnCalibMag.Click += delegate
+            {
+                SendUavCommand("MAGCAL");
+                AppendConsole("GY-271 calibration requested: rotate UAV slowly in a figure-8 through all axes for 10 seconds.", AccentTeal);
+            };
+            _btnSetPa.Click += delegate
+            {
+                string pa = _cmbPaLevel.SelectedItem != null ? _cmbPaLevel.SelectedItem.ToString() : "LOW";
+                SendUavCommand("PA:" + pa);
+            };
             _btnSetRate.Click += delegate
             {
                 string r = _cmbRate.SelectedItem != null ? _cmbRate.SelectedItem.ToString() : "10";
@@ -442,22 +480,45 @@ namespace UavGroundStation
             };
             _btnClear.Click += OnClearClick;
 
-            _receiver.PacketReceived += OnIncomingPacket;
-            _receiver.AckReceived += OnIncomingAck;
-            _receiver.StatusChanged += OnNetworkStatusChanged;
-            _receiver.ErrorOccurred += OnNetworkError;
+            _serial.PacketReceived += OnIncomingPacket;
+            _serial.AckReceived += OnIncomingAck;
+            _serial.StatusChanged += OnSerialStatusChanged;
+            _serial.ErrorOccurred += OnSerialError;
 
             _simulator.PacketGenerated += OnIncomingPacket;
             _simulator.AckGenerated += OnIncomingAck;
         }
 
+        private void RefreshComPorts()
+        {
+            string prev = _cmbComPort.Text;
+            string[] ports = SerialReceiver.GetAvailablePorts();
+            _cmbComPort.Items.Clear();
+            for (int i = 0; i < ports.Length; i++)
+            {
+                _cmbComPort.Items.Add(ports[i]);
+            }
+            if (!string.IsNullOrEmpty(prev) && _cmbComPort.Items.Contains(prev))
+            {
+                _cmbComPort.SelectedItem = prev;
+            }
+            else if (ports.Length > 0)
+            {
+                _cmbComPort.SelectedIndex = 0;
+            }
+            else
+            {
+                _cmbComPort.Text = "COM3";
+            }
+        }
+
         private void OnConnectClick(object sender, EventArgs e)
         {
-            if (_receiver.IsRunning)
+            if (_serial.IsRunning)
             {
-                _receiver.Stop();
+                _serial.Stop();
                 UpdateConnectionButtons();
-                AppendConsole("Wi-Fi link disconnected by user.", AccentAmber);
+                AppendConsole("Ground Station USB bridge disconnected.", AccentAmber);
                 return;
             }
 
@@ -466,22 +527,18 @@ namespace UavGroundStation
                 _simulator.Stop();
             }
 
-            int port;
-            if (!int.TryParse(_txtPort.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port < 1 || port > 65535)
+            string portName = _cmbComPort.Text.Trim();
+            int baud = 115200;
+            if (_cmbBaud.SelectedItem != null)
             {
-                MessageBox.Show(this, "Please enter a valid port number (1 - 65535).", "Invalid Port", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                int.TryParse(_cmbBaud.SelectedItem.ToString(), out baud);
             }
 
-            ConnectionMode mode = (_cmbProtocol.SelectedIndex == 0) ? ConnectionMode.Udp : ConnectionMode.Tcp;
-            string host = _txtIp.Text.Trim();
             ResetSequenceTracking();
-            _receiver.Start(mode, host, port);
+            _serial.Start(portName, baud);
             UpdateConnectionButtons();
 
-            AppendConsole(string.Format("Starting {0} link to {1}:{2}...", mode, host, port), AccentCyan);
-
-            if (_chkAutoRecord.Checked && !_logger.IsRecording)
+            if (_serial.IsRunning && _chkAutoRecord.Checked && !_logger.IsRecording)
             {
                 StartRecordingSafe();
             }
@@ -493,14 +550,14 @@ namespace UavGroundStation
             {
                 _simulator.Stop();
                 UpdateConnectionButtons();
-                SetBadge("● DISCONNECTED", TextMuted, Color.FromArgb(30, 38, 48));
+                SetBadge("\u25CF DISCONNECTED", TextMuted, Color.FromArgb(30, 38, 48));
                 AppendConsole("Flight simulator stopped.", AccentAmber);
                 return;
             }
 
-            if (_receiver.IsRunning)
+            if (_serial.IsRunning)
             {
-                _receiver.Stop();
+                _serial.Stop();
             }
 
             ResetSequenceTracking();
@@ -511,8 +568,8 @@ namespace UavGroundStation
             }
             _simulator.Start(hz);
             UpdateConnectionButtons();
-            SetBadge("● SIMULATOR", Color.White, Color.FromArgb(67, 56, 202));
-            AppendConsole("Built-in UAV Flight Simulator active (BMP280 + DHT11 + MPU6050 @ " + hz + " Hz).", AccentPurple);
+            SetBadge("\u25CF SIMULATOR", Color.White, Color.FromArgb(67, 56, 202));
+            AppendConsole("Built-in Flight Simulator active (BMP280 + DHT11 + MPU6050 + GY-271 over simulated NRF24L01+ @ " + hz + " Hz).", AccentPurple);
 
             if (_chkAutoRecord.Checked && !_logger.IsRecording)
             {
@@ -545,8 +602,8 @@ namespace UavGroundStation
             {
                 LogFileFormat fmt = (LogFileFormat)_cmbLogFormat.SelectedIndex;
                 string dir = _txtLogFolder.Text.Trim();
-                string src = _simulator.IsRunning ? "Built-in Flight Simulator"
-                           : (_receiver.IsRunning ? _receiver.SourceSummary : "Wi-Fi Standby");
+                string src = _simulator.IsRunning ? "Built-in Flight Simulator (NRF24 + GY-271)"
+                           : (_serial.IsRunning ? _serial.SourceSummary : "NRF24 USB Standby");
                 _logger.StartRecording(dir, fmt, src);
                 UpdateRecordButton();
                 AppendConsole("Recording started -> " + dir, AccentRed);
@@ -571,7 +628,7 @@ namespace UavGroundStation
 
             if (snapshot.Count == 0)
             {
-                MessageBox.Show(this, "No telemetry packets have been received in this session yet.\nConnect to the ESP32 or start Demo Flight first.", "Nothing to Export", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "No telemetry packets received yet.\nConnect the Ground Station ESP32 via USB or start Demo Flight first.", "Nothing to Export", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -587,7 +644,7 @@ namespace UavGroundStation
                     try
                     {
                         bool asTxt = dlg.FilterIndex == 2 || dlg.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
-                        string src = _simulator.IsRunning ? "Built-in Flight Simulator" : _receiver.SourceSummary;
+                        string src = _simulator.IsRunning ? "Built-in Flight Simulator (NRF24 + GY-271)" : _serial.SourceSummary;
                         TelemetryLogger.ExportSession(snapshot, dlg.FileName, asTxt, src);
                         AppendConsole(string.Format("Exported {0} packets to {1}", snapshot.Count, dlg.FileName), AccentGreen);
                         MessageBox.Show(this, string.Format("Exported {0} telemetry packets to:\n{1}", snapshot.Count, dlg.FileName), "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -617,8 +674,7 @@ namespace UavGroundStation
         {
             try
             {
-                string dir = EnsureLogFolder();
-                Process.Start("explorer.exe", dir);
+                Process.Start("explorer.exe", EnsureLogFolder());
             }
             catch (Exception ex)
             {
@@ -645,14 +701,14 @@ namespace UavGroundStation
                 _simulator.HandleCommand(cmd);
                 AppendConsole("[CMD -> SIM] " + cmd, AccentAmber);
             }
-            else if (_receiver.IsRunning)
+            else if (_serial.IsRunning)
             {
-                bool ok = _receiver.SendCommand(cmd);
-                AppendConsole(ok ? ("[CMD -> ESP32] " + cmd) : ("[CMD FAILED] " + cmd), ok ? AccentAmber : AccentRed);
+                bool ok = _serial.SendCommand(cmd);
+                AppendConsole(ok ? ("[CMD -> NRF24 ACK] " + cmd) : ("[CMD FAILED] " + cmd), ok ? AccentAmber : AccentRed);
             }
             else
             {
-                AppendConsole("Connect Wi-Fi or start Demo Flight before sending commands.", TextMuted);
+                AppendConsole("Connect USB Ground Station ESP32 or start Demo Flight before sending commands.", TextMuted);
             }
         }
 
@@ -669,7 +725,7 @@ namespace UavGroundStation
             }
             _chartAlt.Clear();
             _chartAttitude.Clear();
-            _chartAccel.Clear();
+            _chartMag.Clear();
             _chartEnv.Clear();
             _txtConsole.Clear();
             AppendConsole("Session charts and buffer cleared.", AccentCyan);
@@ -685,10 +741,8 @@ namespace UavGroundStation
             }
         }
 
-        // Background thread handler -> thread-safe logging + UI queueing
         private void OnIncomingPacket(TelemetryPacket pkt)
         {
-            // Log to disk immediately on receiver thread so CSV/TXT never stalls on UI
             _logger.WritePacket(pkt);
 
             lock (_dataLock)
@@ -733,7 +787,7 @@ namespace UavGroundStation
             catch { }
         }
 
-        private void OnNetworkStatusChanged(string status, bool connected)
+        private void OnSerialStatusChanged(string status, bool connected)
         {
             if (IsDisposed) return;
             try
@@ -742,26 +796,23 @@ namespace UavGroundStation
                 {
                     if (!_simulator.IsRunning)
                     {
-                        if (!_receiver.IsRunning)
+                        if (!_serial.IsRunning)
                         {
-                            SetBadge("● DISCONNECTED", TextMuted, Color.FromArgb(30, 38, 48));
+                            SetBadge("\u25CF DISCONNECTED", TextMuted, Color.FromArgb(30, 38, 48));
+                            UpdateConnectionButtons();
                         }
                         else if (connected)
                         {
-                            SetBadge("● WAITING DATA", AccentAmber, Color.FromArgb(66, 46, 12));
-                        }
-                        else
-                        {
-                            SetBadge("● CONNECTING", AccentAmber, Color.FromArgb(66, 46, 12));
+                            SetBadge("\u25CF WAIT RF LINK", AccentAmber, Color.FromArgb(66, 46, 12));
                         }
                     }
-                    AppendConsole("[NET] " + status, connected ? AccentCyan : AccentAmber);
+                    AppendConsole("[USB] " + status, connected ? AccentCyan : AccentAmber);
                 }));
             }
             catch { }
         }
 
-        private void OnNetworkError(string err)
+        private void OnSerialError(string err)
         {
             if (IsDisposed) return;
             try
@@ -769,6 +820,7 @@ namespace UavGroundStation
                 BeginInvoke(new Action(delegate
                 {
                     AppendConsole("[ERR] " + err, AccentRed);
+                    UpdateConnectionButtons();
                 }));
             }
             catch { }
@@ -809,58 +861,61 @@ namespace UavGroundStation
                     TelemetryPacket p = batch[i];
                     _chartAlt.AppendValues(p.AltitudeAglM);
                     _chartAttitude.AppendValues(p.RollDeg, p.PitchDeg);
-                    _chartAccel.AppendValues(p.AxG, p.AyG, p.AzG);
+                    _chartMag.AppendValues(p.MagXUt, p.MagYUt, p.MagZUt);
                     _chartEnv.AppendValues(p.BmpTempC, p.DhtTempC, p.HumidityPct);
                 }
 
-                // Append latest packet in batch to console (throttled neatly to UI tick)
                 if (!_chkPauseConsole.Checked)
                 {
                     TelemetryPacket tail = batch[batch.Count - 1];
                     AppendConsole(string.Format(
                         CultureInfo.InvariantCulture,
-                        "#{0,-5} AGL={1,6:F2}m P={2,7:F2}hPa BmpT={3,5:F1}C | DhtT={4,4:F1}C Hum={5,4:F1}% | R={6,6:+0.0;-0.0;0.0} P={7,6:+0.0;-0.0;0.0} Y={8,6:+0.0;-0.0;0.0} G={9:F2} | RSSI={10}dBm",
-                        tail.Seq, tail.AltitudeAglM, tail.PressureHpa, tail.BmpTempC,
+                        "#{0,-5} AGL={1,6:F2}m P={2,7:F2}hPa | T={3,4:F1}C H={4,4:F0}% | R={5,6:+0.0;-0.0;0.0} P={6,6:+0.0;-0.0;0.0} G={7:F2} | HDG={8,5:F1}\u00B0 ({9,-2}) |B|={10,4:F1}uT | LQI={11}% {12}",
+                        tail.Seq, tail.AltitudeAglM, tail.PressureHpa,
                         tail.DhtTempC, tail.HumidityPct,
-                        tail.RollDeg, tail.PitchDeg, tail.YawDeg, tail.TotalG, tail.RssiDbm),
+                        tail.RollDeg, tail.PitchDeg, tail.TotalG,
+                        tail.HeadingDeg, tail.HeadingCardinal, tail.MagFieldUt,
+                        tail.RfLqiPct, tail.RfRpd > 0 ? "RF:HI" : "RF:LO"),
                         Color.FromArgb(186, 204, 224));
                 }
 
                 UpdateSensorCards(latest);
             }
 
-            // Update link badge & stats
             bool linkAlive = (lastUtc != DateTime.MinValue) && ((DateTime.UtcNow - lastUtc).TotalSeconds < 3.0);
             if (_simulator.IsRunning)
             {
-                SetBadge("● SIMULATOR", Color.White, Color.FromArgb(67, 56, 202));
+                SetBadge("\u25CF SIMULATOR", Color.White, Color.FromArgb(67, 56, 202));
             }
-            else if (_receiver.IsRunning)
+            else if (_serial.IsRunning)
             {
                 if (linkAlive)
                 {
-                    SetBadge("● LINK ACTIVE", Color.White, Color.FromArgb(21, 128, 61));
+                    SetBadge("\u25CF RF LINK ACTIVE", Color.White, Color.FromArgb(21, 128, 61));
                 }
                 else if (lastUtc != DateTime.MinValue)
                 {
-                    SetBadge("● LINK LOST", Color.White, Color.FromArgb(185, 28, 28));
+                    SetBadge("\u25CF RF LINK LOST", Color.White, Color.FromArgb(185, 28, 28));
                 }
             }
 
-            string rssiStr = (latest != null && linkAlive) ? latest.RssiDbm.ToString(CultureInfo.InvariantCulture) : "--";
+            string lqiStr = (latest != null && linkAlive) ? (latest.RfLqiPct.ToString(CultureInfo.InvariantCulture) + "%") : "--%";
+            string rfStr = (latest != null && linkAlive)
+                ? string.Format(CultureInfo.InvariantCulture, "{0} ({1})", latest.RfRpd > 0 ? ">-64dBm" : "<-64dBm", latest.RfPaName)
+                : "--";
             _lblStats.Text = string.Format(
                 CultureInfo.InvariantCulture,
-                "PKTS: {0}  |  LOSS: {1}  |  {2:F1} Hz  |  RSSI: {3} dBm",
-                totalPkts, droppedPkts, rateHz, rssiStr);
+                "PKTS:{0} | LOSS:{1} | {2:F1}Hz | LQI:{3} | RF:{4}",
+                totalPkts, droppedPkts, rateHz, lqiStr, rfStr);
 
             if (_logger.IsRecording)
             {
-                _lblRecStatus.Text = string.Format(CultureInfo.InvariantCulture, "REC: {0} rows", _logger.PacketsWritten);
+                _lblRecStatus.Text = string.Format(CultureInfo.InvariantCulture, "REC:{0}", _logger.PacketsWritten);
                 _lblRecStatus.ForeColor = AccentRed;
             }
             else
             {
-                _lblRecStatus.Text = string.Format(CultureInfo.InvariantCulture, "Buf: {0}", totalPkts);
+                _lblRecStatus.Text = string.Format(CultureInfo.InvariantCulture, "Buf:{0}", totalPkts);
                 _lblRecStatus.ForeColor = TextMuted;
             }
 
@@ -877,7 +932,7 @@ namespace UavGroundStation
             if (p == null) return;
             CultureInfo inv = CultureInfo.InvariantCulture;
 
-            _attitude.UpdateAttitude(p.RollDeg, p.PitchDeg, p.YawDeg, p.TotalG, p.MpuOk);
+            _attitude.UpdateAttitude(p.RollDeg, p.PitchDeg, p.HeadingDeg, p.TotalG, p.MpuOk, p.MagOk);
 
             _valAltAgl.Text = string.Format(inv, "{0:F2} m", p.AltitudeAglM);
             _valAltAsl.Text = string.Format(inv, "{0:F2} m", p.AltitudeAslM);
@@ -893,25 +948,31 @@ namespace UavGroundStation
             _valRollPitchYaw.Text = string.Format(inv, "{0:+0.0;-0.0;0.0} / {1:+0.0;-0.0;0.0} / {2:+0.0;-0.0;0.0}", p.RollDeg, p.PitchDeg, p.YawDeg);
             _valAccel.Text = string.Format(inv, "{0:+0.00;-0.00;0.00} / {1:+0.00;-0.00;0.00} / {2:+0.00;-0.00;0.00}", p.AxG, p.AyG, p.AzG);
             _valGyro.Text = string.Format(inv, "{0:+0.0;-0.0;0.0} / {1:+0.0;-0.0;0.0} / {2:+0.0;-0.0;0.0}", p.GxDps, p.GyDps, p.GzDps);
-            _valTotalG.Text = string.Format(inv, "{0:F2} g", p.TotalG);
-            _valTotalG.ForeColor = p.TotalG > 3.0 ? AccentRed : (p.TotalG > 1.8 ? AccentAmber : AccentCyan);
-            _valImuTemp.Text = string.Format(inv, "{0:F1} \u00B0C", p.ImuTempC);
+            _valTotalGImuT.Text = string.Format(inv, "{0:F2} g  |  {1:F1} \u00B0C", p.TotalG, p.ImuTempC);
+            _valTotalGImuT.ForeColor = p.TotalG > 3.0 ? AccentRed : (p.TotalG > 1.8 ? AccentAmber : AccentCyan);
+
+            _valHeading.Text = string.Format(inv, "{0:000.0}\u00B0 ({1}){2}",
+                p.HeadingDeg, p.HeadingCardinal, p.MagCalActive ? " [CAL]" : "");
+            _valHeading.ForeColor = p.MagCalActive ? AccentAmber : AccentTeal;
+            _valMagXyz.Text = string.Format(inv, "{0:+0.0;-0.0;0.0} / {1:+0.0;-0.0;0.0} / {2:+0.0;-0.0;0.0}", p.MagXUt, p.MagYUt, p.MagZUt);
+            _valMagField.Text = string.Format(inv, "{0:F1} \u00B5T  ({1})", p.MagFieldUt, p.MagIsQmc ? "QMC5883L" : "HMC5883L");
 
             SetHealthPill(_lblHealthBmp, "BMP280", p.BmpOk);
             SetHealthPill(_lblHealthDht, "DHT11", p.DhtOk);
             SetHealthPill(_lblHealthMpu, "MPU6050", p.MpuOk);
+            SetHealthPill(_lblHealthMag, "GY-271", p.MagOk);
         }
 
         private void UpdateConnectionButtons()
         {
-            bool netOn = _receiver.IsRunning;
+            bool usbOn = _serial.IsRunning;
             bool simOn = _simulator.IsRunning;
 
-            _btnConnect.Text = netOn ? "Disconnect" : "Connect Wi-Fi";
-            _btnConnect.BackColor = netOn ? Color.FromArgb(185, 28, 28) : Color.FromArgb(14, 116, 144);
-            _cmbProtocol.Enabled = !netOn;
-            _txtIp.Enabled = !netOn;
-            _txtPort.Enabled = !netOn;
+            _btnConnect.Text = usbOn ? "Disconnect" : "Connect USB";
+            _btnConnect.BackColor = usbOn ? Color.FromArgb(185, 28, 28) : Color.FromArgb(14, 116, 144);
+            _cmbComPort.Enabled = !usbOn;
+            _btnRefreshPorts.Enabled = !usbOn;
+            _cmbBaud.Enabled = !usbOn;
 
             _btnSim.Text = simOn ? "Stop Demo" : "Demo Flight";
             _btnSim.BackColor = simOn ? Color.FromArgb(185, 28, 28) : Color.FromArgb(67, 56, 202);
@@ -920,7 +981,7 @@ namespace UavGroundStation
         private void UpdateRecordButton()
         {
             bool rec = _logger.IsRecording;
-            _btnRecord.Text = rec ? "■ Stop Recording" : "● Start Recording";
+            _btnRecord.Text = rec ? "\u25A0 Stop" : "\u25CF Record";
             _btnRecord.BackColor = rec ? Color.FromArgb(220, 38, 38) : Color.FromArgb(21, 128, 61);
             _cmbLogFormat.Enabled = !rec;
             _txtLogFolder.Enabled = !rec;
@@ -936,7 +997,7 @@ namespace UavGroundStation
 
         private static void SetHealthPill(Label lbl, string name, bool ok)
         {
-            lbl.Text = (ok ? "✓ " : "✕ ") + name;
+            lbl.Text = (ok ? "\u2713 " : "\u2715 ") + name;
             lbl.BackColor = ok ? Color.FromArgb(20, 83, 45) : Color.FromArgb(127, 29, 29);
             lbl.ForeColor = ok ? Color.FromArgb(134, 239, 172) : Color.FromArgb(252, 165, 165);
         }
@@ -968,7 +1029,7 @@ namespace UavGroundStation
                 _uiTimer.Dispose();
             }
             _simulator.Dispose();
-            _receiver.Dispose();
+            _serial.Dispose();
             _logger.Dispose();
             base.OnFormClosing(e);
         }
@@ -989,7 +1050,7 @@ namespace UavGroundStation
             Panel card = new Panel();
             card.Dock = DockStyle.Fill;
             card.BackColor = BgPanel;
-            card.Padding = new Padding(8, 28, 8, 6);
+            card.Padding = new Padding(8, 25, 8, 4);
             card.Paint += delegate(object s, PaintEventArgs pe)
             {
                 DrawCardBorder(s, pe);
@@ -997,14 +1058,14 @@ namespace UavGroundStation
                 {
                     pe.Graphics.FillRectangle(stripe, 1, 1, 3, card.Height - 2);
                 }
-                using (Font f = new Font("Segoe UI", 8.2f, FontStyle.Bold))
+                using (Font f = new Font("Segoe UI", 8.0f, FontStyle.Bold))
                 using (SolidBrush tb = new SolidBrush(accent))
                 {
-                    pe.Graphics.DrawString(title, f, tb, 10, 6);
+                    pe.Graphics.DrawString(title, f, tb, 10, 5);
                 }
                 using (Pen div = new Pen(Color.FromArgb(36, 45, 58), 1f))
                 {
-                    pe.Graphics.DrawLine(div, 10, 24, card.Width - 10, 24);
+                    pe.Graphics.DrawLine(div, 10, 22, card.Width - 10, 22);
                 }
             };
             return card;
@@ -1017,8 +1078,8 @@ namespace UavGroundStation
             tbl.ColumnCount = 2;
             tbl.RowCount = rows;
             tbl.BackColor = Color.Transparent;
-            tbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
-            tbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+            tbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+            tbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
             for (int i = 0; i < rows; i++)
             {
                 tbl.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / rows));
@@ -1031,7 +1092,7 @@ namespace UavGroundStation
             Label name = new Label();
             name.Text = labelText;
             name.ForeColor = TextMuted;
-            name.Font = new Font("Segoe UI", 8.5f);
+            name.Font = new Font("Segoe UI", 8.2f);
             name.Dock = DockStyle.Fill;
             name.TextAlign = ContentAlignment.MiddleLeft;
             grid.Controls.Add(name, 0, row);
@@ -1039,7 +1100,7 @@ namespace UavGroundStation
             Label val = new Label();
             val.Text = initVal;
             val.ForeColor = valColor;
-            val.Font = new Font("Consolas", big ? 10.5f : 9.2f, FontStyle.Bold);
+            val.Font = new Font("Consolas", big ? 10.0f : 8.8f, FontStyle.Bold);
             val.Dock = DockStyle.Fill;
             val.TextAlign = ContentAlignment.MiddleRight;
             grid.Controls.Add(val, 1, row);
@@ -1072,7 +1133,7 @@ namespace UavGroundStation
             tb.BackColor = BgInput;
             tb.ForeColor = TextPrimary;
             tb.BorderStyle = BorderStyle.FixedSingle;
-            tb.Font = new Font("Consolas", 9.0f);
+            tb.Font = new Font("Consolas", 8.6f);
             tb.Text = text;
             tb.SetBounds(x, y, width, 25);
             return tb;
@@ -1085,7 +1146,7 @@ namespace UavGroundStation
             cb.FlatStyle = FlatStyle.Flat;
             cb.BackColor = BgInput;
             cb.ForeColor = TextPrimary;
-            cb.Font = new Font("Segoe UI", 8.8f);
+            cb.Font = new Font("Segoe UI", 8.5f);
             cb.Items.AddRange(items);
             cb.SelectedIndex = defaultIdx;
             cb.SetBounds(x, y, width, 25);
@@ -1100,7 +1161,7 @@ namespace UavGroundStation
             b.ForeColor = Color.White;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
-            b.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            b.Font = new Font("Segoe UI", 8.3f, FontStyle.Bold);
             b.Cursor = Cursors.Hand;
             b.SetBounds(x, y, w, h);
             return b;
@@ -1109,13 +1170,13 @@ namespace UavGroundStation
         private static Label MakeHealthPill(string sensorName)
         {
             Label l = new Label();
-            l.Text = "• " + sensorName;
-            l.Font = new Font("Consolas", 7.8f, FontStyle.Bold);
+            l.Text = "\u2022 " + sensorName;
+            l.Font = new Font("Consolas", 7.4f, FontStyle.Bold);
             l.BackColor = Color.FromArgb(30, 38, 48);
             l.ForeColor = TextMuted;
             l.TextAlign = ContentAlignment.MiddleCenter;
-            l.Size = new Size(68, 24);
-            l.Margin = new Padding(4, 0, 0, 0);
+            l.Size = new Size(64, 24);
+            l.Margin = new Padding(3, 0, 0, 0);
             return l;
         }
     }

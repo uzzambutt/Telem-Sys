@@ -15,7 +15,6 @@
 
 class Mpu6050Driver {
 public:
-    // Latest calibrated measurements
     float ax, ay, az;           // Acceleration in g
     float gx, gy, gz;           // Angular rate in deg/s
     float tempC;                // Die temperature in deg C
@@ -63,8 +62,6 @@ public:
     bool isHealthy() const { return _healthy; }
     uint8_t address() const { return _addr; }
 
-    // Calibrate gyro zero-rate bias and level-attitude accel X/Y offset.
-    // Keep the UAV stationary and level during calibration (~0.5 s).
     bool calibrate(int samples = 250) {
         if (!_wire || !_healthy) return false;
 
@@ -103,7 +100,6 @@ public:
         return true;
     }
 
-    // Call at ~50 Hz for smooth complementary filtering
     bool update(float alpha = 0.96f) {
         if (!_wire) return false;
 
@@ -137,7 +133,6 @@ public:
         tempC = (rawTemp / 340.0f) + 36.53f;
         totalG = sqrtf(ax * ax + ay * ay + az * az);
 
-        // Compute tilt angles from accelerometer (degrees)
         float accelRoll  = atan2f(ay, az) * 57.2957795f;
         float accelPitch = atan2f(-ax, sqrtf(ay * ay + az * az)) * 57.2957795f;
 
@@ -147,12 +142,10 @@ public:
             yaw = 0.0f;
             _filterSeeded = true;
         } else {
-            // Only blend accelerometer strongly when close to 1g (reduces linear acceleration distortion)
             float blendAlpha = (totalG > 0.65f && totalG < 1.35f) ? alpha : 0.995f;
             roll  = blendAlpha * (roll  + gx * dt) + (1.0f - blendAlpha) * accelRoll;
             pitch = blendAlpha * (pitch + gy * dt) + (1.0f - blendAlpha) * accelPitch;
 
-            // Relative yaw from Z-axis gyro with small deadband to reduce stationary drift
             float gzFiltered = (fabsf(gz) < 0.15f) ? 0.0f : gz;
             yaw += gzFiltered * dt;
             if (yaw > 180.0f)  yaw -= 360.0f;
@@ -201,21 +194,15 @@ private:
             return false;
         }
         uint8_t who = _wire->read();
-        // 0x68/0x69: genuine MPU6050, 0x70/0x71/0x72/0x98: common compatible variants/clones
         return (who == 0x68 || who == 0x69 || who == 0x70 || who == 0x71 || who == 0x72 || who == 0x98);
     }
 
     bool configureRegisters() {
-        // Wake up device and select PLL with X-axis gyro clock reference
         if (!writeReg(REG_PWR_MGMT_1, 0x01)) return false;
         delay(20);
-        // Sample Rate = 1 kHz / (1 + 4) = 200 Hz
         if (!writeReg(REG_SMPLRT_DIV, 0x04)) return false;
-        // DLPF_CFG = 3 (~44 Hz accel / 42 Hz gyro bandwidth for UAV vibration filtering)
         if (!writeReg(REG_CONFIG, 0x03)) return false;
-        // Gyro full scale +/- 500 deg/s
         if (!writeReg(REG_GYRO_CONFIG, 0x08)) return false;
-        // Accel full scale +/- 8g
         if (!writeReg(REG_ACCEL_CONFIG, 0x10)) return false;
         delay(10);
         return true;

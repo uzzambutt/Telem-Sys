@@ -2,7 +2,7 @@
 setlocal
 
 echo ========================================================
-echo   Building UAV_GroundStation.exe (.NET Framework C#)
+echo   Building UAV_GroundStation.exe (NRF24L01+ and GY-271)
 echo ========================================================
 
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
@@ -24,7 +24,7 @@ set SRC=%~dp0src
     "%SRC%\Program.cs" ^
     "%SRC%\TelemetryPacket.cs" ^
     "%SRC%\TelemetryLogger.cs" ^
-    "%SRC%\NetworkReceiver.cs" ^
+    "%SRC%\SerialReceiver.cs" ^
     "%SRC%\FlightSimulator.cs" ^
     "%SRC%\AttitudeIndicator.cs" ^
     "%SRC%\TelemetryChart.cs" ^

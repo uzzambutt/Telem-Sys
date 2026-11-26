@@ -36,17 +36,49 @@ namespace UavGroundStation
         public double TotalG { get; set; }
         public double ImuTempC { get; set; }
 
-        // Link & Health
-        public int RssiDbm { get; set; }
+        // GY-271 Magnetometer (QMC5883L / HMC5883L)
+        public double MagXUt { get; set; }
+        public double MagYUt { get; set; }
+        public double MagZUt { get; set; }
+        public double MagFieldUt { get; set; }
+        public double HeadingDeg { get; set; }
+
+        // NRF24L01+ PA+LNA Link Metrics & Sensor Health
+        public int RfLqiPct { get; set; }      // 0..100 % rolling packet link quality
+        public int RfRpd { get; set; }         // 1 = signal > -64 dBm, 0 = weaker
+        public int RfPaLevel { get; set; }     // 0=MIN, 1=LOW, 2=HIGH, 3=MAX
         public int SensorHealthMask { get; set; }
         public int RateHz { get; set; }
 
         public string SourceEndpoint { get; set; }
         public string RawPayload { get; set; }
 
-        public bool BmpOk { get { return (SensorHealthMask & 0x01) != 0; } }
-        public bool DhtOk { get { return (SensorHealthMask & 0x02) != 0; } }
-        public bool MpuOk { get { return (SensorHealthMask & 0x04) != 0; } }
+        public bool BmpOk        { get { return (SensorHealthMask & 0x01) != 0; } }
+        public bool DhtOk        { get { return (SensorHealthMask & 0x02) != 0; } }
+        public bool MpuOk        { get { return (SensorHealthMask & 0x04) != 0; } }
+        public bool MagOk        { get { return (SensorHealthMask & 0x08) != 0; } }
+        public bool MagIsQmc     { get { return (SensorHealthMask & 0x10) != 0; } }
+        public bool MagCalActive { get { return (SensorHealthMask & 0x20) != 0; } }
+
+        public string RfPaName
+        {
+            get
+            {
+                switch (RfPaLevel)
+                {
+                    case 0: return "MIN";
+                    case 1: return "LOW";
+                    case 2: return "HIGH";
+                    case 3: return "MAX";
+                    default: return "LOW";
+                }
+            }
+        }
+
+        public string HeadingCardinal
+        {
+            get { return DegreesToCardinal(HeadingDeg); }
+        }
 
         public TelemetryPacket()
         {
@@ -56,6 +88,9 @@ namespace UavGroundStation
             AzG = 1.0;
             TotalG = 1.0;
             PressureHpa = 1013.25;
+            RfLqiPct = 100;
+            RfRpd = 1;
+            RfPaLevel = 1;
             RateHz = 10;
         }
 
@@ -65,7 +100,9 @@ namespace UavGroundStation
             {
                 return "LocalTime,Seq,EspUptime_ms,BMP_Temp_C,Pressure_hPa,Alt_ASL_m,Alt_AGL_m,VSpeed_ms," +
                        "DHT_Temp_C,Humidity_pct,DewPoint_C,Ax_g,Ay_g,Az_g,Gx_dps,Gy_dps,Gz_dps," +
-                       "Roll_deg,Pitch_deg,Yaw_deg,Total_G,IMU_Temp_C,RSSI_dBm,BMP_OK,DHT_OK,MPU_OK,Rate_Hz";
+                       "Roll_deg,Pitch_deg,Yaw_deg,Total_G,IMU_Temp_C," +
+                       "MagX_uT,MagY_uT,MagZ_uT,MagField_uT,Heading_deg," +
+                       "RF_LQI_pct,RF_RPD,RF_PA,BMP_OK,DHT_OK,MPU_OK,MAG_OK,Rate_Hz";
             }
         }
 
@@ -75,14 +112,14 @@ namespace UavGroundStation
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "{0,-23} {1,6} {2,10} | {3,6} {4,8} {5,7} {6,7} {7,6} | {8,5} {9,5} {10,5} | {11,6} {12,6} {13,6} | {14,6} {15,6} {16,6} | {17,6} {18,6} {19,6} {20,5} {21,5} | {22,4} {23,-7}",
+                    "{0,-23} {1,5} {2,9} | {3,5} {4,7} {5,6} {6,6} {7,5} | {8,4} {9,4} | {10,6} {11,6} {12,6} | {13,5} {14,5} {15,5} {16,4} | {17,5} {18,5} {19,5} {20,5} {21,5} | {22,3} {23,3} {24,-4}",
                     "LocalTime", "Seq", "Uptime_ms",
-                    "BmpT", "Pres_hPa", "AltASL", "AltAGL", "VSpd",
-                    "DhtT", "Hum%", "DewC",
+                    "BmpT", "Pres", "AltASL", "AltAGL", "VSpd",
+                    "DhtT", "Hum%",
                     "Ax_g", "Ay_g", "Az_g",
-                    "Gx_ds", "Gy_ds", "Gz_ds",
-                    "Roll", "Pitch", "Yaw", "TotG", "ImuT",
-                    "RSSI", "Health");
+                    "Roll", "Ptch", "Yaw", "TotG",
+                    "Hdg", "MagX", "MagY", "MagZ", "|B|",
+                    "LQI", "RPD", "Hlth");
             }
         }
 
@@ -93,7 +130,8 @@ namespace UavGroundStation
                 inv,
                 "{0},{1},{2},{3:F2},{4:F2},{5:F2},{6:F2},{7:F2},{8:F1},{9:F1},{10:F2}," +
                 "{11:F3},{12:F3},{13:F3},{14:F2},{15:F2},{16:F2},{17:F2},{18:F2},{19:F2},{20:F2},{21:F2}," +
-                "{22},{23},{24},{25},{26}",
+                "{22:F1},{23:F1},{24:F1},{25:F1},{26:F2}," +
+                "{27},{28},{29},{30},{31},{32},{33},{34}",
                 LocalTime.ToString("yyyy-MM-dd HH:mm:ss.fff", inv),
                 Seq,
                 EspUptimeMs,
@@ -110,10 +148,14 @@ namespace UavGroundStation
                 RollDeg, PitchDeg, YawDeg,
                 TotalG,
                 ImuTempC,
-                RssiDbm,
+                MagXUt, MagYUt, MagZUt, MagFieldUt, HeadingDeg,
+                RfLqiPct,
+                RfRpd,
+                RfPaName,
                 BmpOk ? 1 : 0,
                 DhtOk ? 1 : 0,
                 MpuOk ? 1 : 0,
+                MagOk ? 1 : 0,
                 RateHz
             );
         }
@@ -121,10 +163,10 @@ namespace UavGroundStation
         public string ToTxtRow()
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
-            string health = (BmpOk ? "B" : "-") + (DhtOk ? "D" : "-") + (MpuOk ? "M" : "-");
+            string health = (BmpOk ? "B" : "-") + (DhtOk ? "D" : "-") + (MpuOk ? "M" : "-") + (MagOk ? "G" : "-");
             return string.Format(
                 inv,
-                "{0,-23} {1,6} {2,10} | {3,6:F2} {4,8:F2} {5,7:F2} {6,7:F2} {7,6:F2} | {8,5:F1} {9,5:F1} {10,5:F1} | {11,6:F3} {12,6:F3} {13,6:F3} | {14,6:F1} {15,6:F1} {16,6:F1} | {17,6:F1} {18,6:F1} {19,6:F1} {20,5:F2} {21,5:F1} | {22,4} {23,-7}",
+                "{0,-23} {1,5} {2,9} | {3,5:F1} {4,7:F2} {5,6:F1} {6,6:F2} {7,5:F1} | {8,4:F1} {9,4:F0} | {10,6:F3} {11,6:F3} {12,6:F3} | {13,5:F1} {14,5:F1} {15,5:F1} {16,4:F2} | {17,5:F1} {18,5:F1} {19,5:F1} {20,5:F1} {21,5:F1} | {22,3} {23,3} {24,-4}",
                 LocalTime.ToString("yyyy-MM-dd HH:mm:ss.fff", inv),
                 Seq,
                 EspUptimeMs,
@@ -135,13 +177,12 @@ namespace UavGroundStation
                 VerticalSpeedMs,
                 DhtTempC,
                 HumidityPct,
-                DewPointC,
                 AxG, AyG, AzG,
-                GxDps, GyDps, GzDps,
                 RollDeg, PitchDeg, YawDeg,
                 TotalG,
-                ImuTempC,
-                RssiDbm,
+                HeadingDeg, MagXUt, MagYUt, MagZUt, MagFieldUt,
+                RfLqiPct,
+                RfRpd > 0 ? "HI" : "LO",
                 health);
         }
 
@@ -151,7 +192,21 @@ namespace UavGroundStation
             {
                 TotalG = Math.Sqrt(AxG * AxG + AyG * AyG + AzG * AzG);
             }
+            if (MagFieldUt <= 0.0001 && (Math.Abs(MagXUt) > 0.001 || Math.Abs(MagYUt) > 0.001 || Math.Abs(MagZUt) > 0.001))
+            {
+                MagFieldUt = Math.Sqrt(MagXUt * MagXUt + MagYUt * MagYUt + MagZUt * MagZUt);
+            }
+            while (HeadingDeg < 0.0) HeadingDeg += 360.0;
+            while (HeadingDeg >= 360.0) HeadingDeg -= 360.0;
             DewPointC = ComputeDewPoint(DhtTempC, HumidityPct);
+        }
+
+        public static string DegreesToCardinal(double deg)
+        {
+            string[] dirs = new string[] { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+            double norm = ((deg % 360.0) + 360.0) % 360.0;
+            int idx = (int)Math.Floor((norm + 22.5) / 45.0) % 8;
+            return dirs[idx];
         }
 
         public static double ComputeDewPoint(double tempC, double humidityPct)
@@ -178,7 +233,6 @@ namespace UavGroundStation
 
             string trimmed = rawLine.Trim();
 
-            // Check for JSON payload
             if (trimmed.StartsWith("{") && trimmed.EndsWith("}"))
             {
                 Dictionary<string, string> fields = ParseFlatJson(trimmed);
@@ -194,7 +248,6 @@ namespace UavGroundStation
                     return false;
                 }
 
-                // Must contain at least sequence or sensor keys to qualify as telemetry
                 if (!fields.ContainsKey("seq") && !fields.ContainsKey("pres") && !fields.ContainsKey("ax"))
                 {
                     return false;
@@ -229,58 +282,19 @@ namespace UavGroundStation
                 p.TotalG = GetDouble(fields, "g", 0.0);
                 p.ImuTempC = GetDouble(fields, "imu_t", 0.0);
 
-                p.RssiDbm = GetInt(fields, "rssi", 0);
-                p.SensorHealthMask = GetInt(fields, "ok", 7);
+                // GY-271 Magnetometer fields
+                p.MagXUt = GetDouble(fields, "mx", 0.0);
+                p.MagYUt = GetDouble(fields, "my", 0.0);
+                p.MagZUt = GetDouble(fields, "mz", 0.0);
+                p.MagFieldUt = GetDouble(fields, "mag_b", 0.0);
+                p.HeadingDeg = GetDouble(fields, "hdg", 0.0);
+
+                // NRF24L01+ RF fields
+                p.RfLqiPct = GetInt(fields, "lqi", 100);
+                p.RfRpd = GetInt(fields, "rpd", 1);
+                p.RfPaLevel = GetInt(fields, "pa", 1);
+                p.SensorHealthMask = GetInt(fields, "ok", 0x0F);
                 p.RateHz = GetInt(fields, "rate", 10);
-
-                p.ComputeDerivedFields();
-                packet = p;
-                return true;
-            }
-
-            // Fallback: plain CSV telemetry line (optional $UAV, prefix supported)
-            string csvLine = trimmed;
-            if (csvLine.StartsWith("$UAV,"))
-            {
-                csvLine = csvLine.Substring(5);
-            }
-            string[] parts = csvLine.Split(',');
-            if (parts.Length >= 20)
-            {
-                uint seqCheck;
-                if (!uint.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out seqCheck))
-                {
-                    return false;
-                }
-
-                TelemetryPacket p = new TelemetryPacket();
-                p.LocalTime = DateTime.Now;
-                p.SourceEndpoint = source ?? "";
-                p.RawPayload = trimmed;
-
-                p.Seq = seqCheck;
-                p.EspUptimeMs = ParseULong(parts, 1, 0);
-                p.BmpTempC = ParseDouble(parts, 2, 0);
-                p.PressureHpa = ParseDouble(parts, 3, 1013.25);
-                p.AltitudeAslM = ParseDouble(parts, 4, 0);
-                p.AltitudeAglM = ParseDouble(parts, 5, 0);
-                p.VerticalSpeedMs = ParseDouble(parts, 6, 0);
-                p.DhtTempC = ParseDouble(parts, 7, 0);
-                p.HumidityPct = ParseDouble(parts, 8, 0);
-                p.AxG = ParseDouble(parts, 9, 0);
-                p.AyG = ParseDouble(parts, 10, 0);
-                p.AzG = ParseDouble(parts, 11, 1);
-                p.GxDps = ParseDouble(parts, 12, 0);
-                p.GyDps = ParseDouble(parts, 13, 0);
-                p.GzDps = ParseDouble(parts, 14, 0);
-                p.RollDeg = ParseDouble(parts, 15, 0);
-                p.PitchDeg = ParseDouble(parts, 16, 0);
-                p.YawDeg = ParseDouble(parts, 17, 0);
-                p.TotalG = ParseDouble(parts, 18, 0);
-                p.ImuTempC = ParseDouble(parts, 19, 0);
-                p.RssiDbm = ParseInt(parts, 20, 0);
-                p.SensorHealthMask = ParseInt(parts, 21, 7);
-                p.RateHz = ParseInt(parts, 22, 10);
 
                 p.ComputeDerivedFields();
                 packet = p;
@@ -298,21 +312,19 @@ namespace UavGroundStation
 
             while (i < n && json[i] != '{') i++;
             if (i >= n) return dict;
-            i++; // skip '{'
+            i++;
 
             while (i < n)
             {
                 while (i < n && (char.IsWhiteSpace(json[i]) || json[i] == ',')) i++;
                 if (i >= n || json[i] == '}') break;
 
-                // Read key
                 string key = ReadJsonToken(json, ref i);
                 while (i < n && char.IsWhiteSpace(json[i])) i++;
                 if (i >= n || json[i] != ':') break;
-                i++; // skip ':'
+                i++;
                 while (i < n && char.IsWhiteSpace(json[i])) i++;
 
-                // Read value
                 string val = ReadJsonToken(json, ref i);
                 if (!string.IsNullOrEmpty(key))
                 {
@@ -402,39 +414,6 @@ namespace UavGroundStation
             ulong v;
             if (d.TryGetValue(key, out s) &&
                 ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
-            {
-                return v;
-            }
-            return def;
-        }
-
-        private static double ParseDouble(string[] arr, int idx, double def)
-        {
-            double v;
-            if (idx < arr.Length &&
-                double.TryParse(arr[idx].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v))
-            {
-                return v;
-            }
-            return def;
-        }
-
-        private static int ParseInt(string[] arr, int idx, int def)
-        {
-            int v;
-            if (idx < arr.Length &&
-                int.TryParse(arr[idx].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
-            {
-                return v;
-            }
-            return def;
-        }
-
-        private static ulong ParseULong(string[] arr, int idx, ulong def)
-        {
-            ulong v;
-            if (idx < arr.Length &&
-                ulong.TryParse(arr[idx].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
             {
                 return v;
             }
