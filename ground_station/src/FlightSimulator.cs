@@ -19,7 +19,7 @@ namespace UavGroundStation
         private double _tareOffsetM = 0.0;
         private double _qnhHpa = 1013.25;
         private int _rateHz = 10;
-        private int _paLevel = 1;
+        private int _paLevel = 3;
         private double _prevAgl = 0.0;
         private double _lastDhtUpdateS = -10.0;
         private double _dhtTemp = 26.0;
@@ -207,9 +207,9 @@ namespace UavGroundStation
                 double mz = -bh * Math.Cos(hdgRad) * Math.Sin(pitchRad) + bz * Math.Cos(rollRad) * Math.Cos(pitchRad) + NextNoise(0.25);
                 double magB = Math.Sqrt(mx * mx + my * my + mz * mz);
 
-                // Simulated NRF24L01+ PA+LNA link metrics
-                int lqi = Math.Max(80, Math.Min(100, (int)Math.Round(99.0 - 0.08 * Math.Abs(agl) + NextNoise(1.5))));
-                int rpd = (agl < 45.0 || _paLevel >= 2) ? 1 : 0;
+                // Simulated ESP-NOW Long Range link metrics
+                int lqi = Math.Max(85, Math.Min(100, (int)Math.Round(99.0 - 0.08 * Math.Abs(agl) + NextNoise(1.2))));
+                int rssi = (int)Math.Round(-42.0 - 0.45 * Math.Abs(agl) + (_paLevel - 3) * 3.5 + NextNoise(1.5));
 
                 bool magCal = _simTimeS < _magCalEndS;
                 int mask = 0x1F | (magCal ? 0x20 : 0x00); // BMP+DHT+MPU+GY271(QMC)
@@ -242,11 +242,11 @@ namespace UavGroundStation
                 pkt.MagFieldUt = magB;
                 pkt.HeadingDeg = _headingDeg;
                 pkt.RfLqiPct = lqi;
-                pkt.RfRpd = rpd;
+                pkt.RssiDbm = rssi;
                 pkt.RfPaLevel = _paLevel;
                 pkt.SensorHealthMask = mask;
                 pkt.RateHz = _rateHz;
-                pkt.SourceEndpoint = "Built-in Flight Simulator (NRF24 + GY-271)";
+                pkt.SourceEndpoint = "Built-in Flight Simulator (ESP-NOW + GY-271)";
                 pkt.ComputeDerivedFields();
 
                 Action<TelemetryPacket> handler = PacketGenerated;

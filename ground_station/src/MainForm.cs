@@ -121,7 +121,7 @@ namespace UavGroundStation
 
         public MainForm()
         {
-            Text = "ESP32 UAV Telemetry Ground Station  |  NRF24L01+ PA+LNA  |  BMP280 + DHT11 + MPU6050 + GY-271";
+            Text = "ESP32 UAV Telemetry Ground Station  |  ESP-NOW Long Range  |  BMP280 + DHT11 + MPU6050 + GY-271";
             Size = new Size(1420, 880);
             MinimumSize = new Size(1220, 740);
             StartPosition = FormStartPosition.CenterScreen;
@@ -138,7 +138,7 @@ namespace UavGroundStation
             _uiTimer.Tick += OnUiTick;
             _uiTimer.Start();
 
-            AppendConsole("Ground Station ready. Plug in your Ground Station ESP32 (NRF24L01+ RX), select its COM port, and click 'Connect USB' — or click 'Demo Flight' to test immediately.", AccentCyan);
+            AppendConsole("Ground Station ready. Plug in your Ground Station ESP32 (ESP-NOW RX), select its COM port, and click 'Connect USB' — or click 'Demo Flight' to test immediately.", AccentCyan);
         }
 
         private void BuildLayout()
@@ -192,7 +192,7 @@ namespace UavGroundStation
             connBar.Controls.Add(_lblLinkBadge); x += 132;
 
             _lblStats = new Label();
-            _lblStats.Text = "PKTS: 0 | LOSS: 0 | 0.0Hz | LQI: --% | RF: --";
+            _lblStats.Text = "PKTS: 0 | LOSS: 0 | 0.0Hz | LQI: --% | RSSI: -- dBm";
             _lblStats.Font = new Font("Consolas", 8.2f, FontStyle.Bold);
             _lblStats.ForeColor = TextMuted;
             _lblStats.AutoSize = true;
@@ -270,8 +270,8 @@ namespace UavGroundStation
             _cmbRate = MakeDarkCombo(0, 0, 50, new string[] { "2", "5", "10", "20" }, 2);
             _cmbRate.Margin = new Padding(2, 2, 2, 0);
 
-            _btnSetPa = MakeActionButton("Set PA", 0, 0, 52, 28, Color.FromArgb(15, 118, 110));
-            _cmbPaLevel = MakeDarkCombo(0, 0, 62, new string[] { "LOW", "HIGH", "MAX", "MIN" }, 0);
+            _btnSetPa = MakeActionButton("Set Pwr", 0, 0, 56, 28, Color.FromArgb(15, 118, 110));
+            _cmbPaLevel = MakeDarkCombo(0, 0, 62, new string[] { "MAX", "HIGH", "LOW", "MIN" }, 0);
             _cmbPaLevel.Margin = new Padding(2, 2, 2, 0);
 
             _btnCalibMag = MakeActionButton("Calib Mag", 0, 0, 74, 28, Color.FromArgb(13, 148, 136));
@@ -423,7 +423,7 @@ namespace UavGroundStation
             consoleCard.Controls.Add(consoleHeader);
 
             Label conTitle = new Label();
-            conTitle.Text = "LIVE NRF24L01+ TELEMETRY STREAM & SYSTEM LOG";
+            conTitle.Text = "LIVE ESP-NOW TELEMETRY STREAM & SYSTEM LOG";
             conTitle.Font = new Font("Segoe UI", 8.2f, FontStyle.Bold);
             conTitle.ForeColor = TextMuted;
             conTitle.AutoSize = true;
@@ -569,7 +569,7 @@ namespace UavGroundStation
             _simulator.Start(hz);
             UpdateConnectionButtons();
             SetBadge("\u25CF SIMULATOR", Color.White, Color.FromArgb(67, 56, 202));
-            AppendConsole("Built-in Flight Simulator active (BMP280 + DHT11 + MPU6050 + GY-271 over simulated NRF24L01+ @ " + hz + " Hz).", AccentPurple);
+            AppendConsole("Built-in Flight Simulator active (BMP280 + DHT11 + MPU6050 + GY-271 over simulated ESP-NOW LR @ " + hz + " Hz).", AccentPurple);
 
             if (_chkAutoRecord.Checked && !_logger.IsRecording)
             {
@@ -602,8 +602,8 @@ namespace UavGroundStation
             {
                 LogFileFormat fmt = (LogFileFormat)_cmbLogFormat.SelectedIndex;
                 string dir = _txtLogFolder.Text.Trim();
-                string src = _simulator.IsRunning ? "Built-in Flight Simulator (NRF24 + GY-271)"
-                           : (_serial.IsRunning ? _serial.SourceSummary : "NRF24 USB Standby");
+                string src = _simulator.IsRunning ? "Built-in Flight Simulator (ESP-NOW + GY-271)"
+                           : (_serial.IsRunning ? _serial.SourceSummary : "ESP-NOW USB Standby");
                 _logger.StartRecording(dir, fmt, src);
                 UpdateRecordButton();
                 AppendConsole("Recording started -> " + dir, AccentRed);
@@ -644,7 +644,7 @@ namespace UavGroundStation
                     try
                     {
                         bool asTxt = dlg.FilterIndex == 2 || dlg.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
-                        string src = _simulator.IsRunning ? "Built-in Flight Simulator (NRF24 + GY-271)" : _serial.SourceSummary;
+                        string src = _simulator.IsRunning ? "Built-in Flight Simulator (ESP-NOW + GY-271)" : _serial.SourceSummary;
                         TelemetryLogger.ExportSession(snapshot, dlg.FileName, asTxt, src);
                         AppendConsole(string.Format("Exported {0} packets to {1}", snapshot.Count, dlg.FileName), AccentGreen);
                         MessageBox.Show(this, string.Format("Exported {0} telemetry packets to:\n{1}", snapshot.Count, dlg.FileName), "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -704,7 +704,7 @@ namespace UavGroundStation
             else if (_serial.IsRunning)
             {
                 bool ok = _serial.SendCommand(cmd);
-                AppendConsole(ok ? ("[CMD -> NRF24 ACK] " + cmd) : ("[CMD FAILED] " + cmd), ok ? AccentAmber : AccentRed);
+                AppendConsole(ok ? ("[CMD -> ESP-NOW] " + cmd) : ("[CMD FAILED] " + cmd), ok ? AccentAmber : AccentRed);
             }
             else
             {
@@ -870,12 +870,12 @@ namespace UavGroundStation
                     TelemetryPacket tail = batch[batch.Count - 1];
                     AppendConsole(string.Format(
                         CultureInfo.InvariantCulture,
-                        "#{0,-5} AGL={1,6:F2}m P={2,7:F2}hPa | T={3,4:F1}C H={4,4:F0}% | R={5,6:+0.0;-0.0;0.0} P={6,6:+0.0;-0.0;0.0} G={7:F2} | HDG={8,5:F1}\u00B0 ({9,-2}) |B|={10,4:F1}uT | LQI={11}% {12}",
+                        "#{0,-5} AGL={1,6:F2}m P={2,7:F2}hPa | T={3,4:F1}C H={4,4:F0}% | R={5,6:+0.0;-0.0;0.0} P={6,6:+0.0;-0.0;0.0} G={7:F2} | HDG={8,5:F1}\u00B0 ({9,-2}) |B|={10,4:F1}uT | LQI={11}% RSSI={12}dBm",
                         tail.Seq, tail.AltitudeAglM, tail.PressureHpa,
                         tail.DhtTempC, tail.HumidityPct,
                         tail.RollDeg, tail.PitchDeg, tail.TotalG,
                         tail.HeadingDeg, tail.HeadingCardinal, tail.MagFieldUt,
-                        tail.RfLqiPct, tail.RfRpd > 0 ? "RF:HI" : "RF:LO"),
+                        tail.RfLqiPct, tail.RssiDbm),
                         Color.FromArgb(186, 204, 224));
                 }
 
@@ -891,22 +891,22 @@ namespace UavGroundStation
             {
                 if (linkAlive)
                 {
-                    SetBadge("\u25CF RF LINK ACTIVE", Color.White, Color.FromArgb(21, 128, 61));
+                    SetBadge("\u25CF ESP-NOW ACTIVE", Color.White, Color.FromArgb(21, 128, 61));
                 }
                 else if (lastUtc != DateTime.MinValue)
                 {
-                    SetBadge("\u25CF RF LINK LOST", Color.White, Color.FromArgb(185, 28, 28));
+                    SetBadge("\u25CF LINK LOST", Color.White, Color.FromArgb(185, 28, 28));
                 }
             }
 
             string lqiStr = (latest != null && linkAlive) ? (latest.RfLqiPct.ToString(CultureInfo.InvariantCulture) + "%") : "--%";
-            string rfStr = (latest != null && linkAlive)
-                ? string.Format(CultureInfo.InvariantCulture, "{0} ({1})", latest.RfRpd > 0 ? ">-64dBm" : "<-64dBm", latest.RfPaName)
-                : "--";
+            string rssiStr = (latest != null && linkAlive)
+                ? string.Format(CultureInfo.InvariantCulture, "{0}dBm ({1})", latest.RssiDbm, latest.RfPaName)
+                : "-- dBm";
             _lblStats.Text = string.Format(
                 CultureInfo.InvariantCulture,
-                "PKTS:{0} | LOSS:{1} | {2:F1}Hz | LQI:{3} | RF:{4}",
-                totalPkts, droppedPkts, rateHz, lqiStr, rfStr);
+                "PKTS:{0} | LOSS:{1} | {2:F1}Hz | LQI:{3} | RSSI:{4}",
+                totalPkts, droppedPkts, rateHz, lqiStr, rssiStr);
 
             if (_logger.IsRecording)
             {

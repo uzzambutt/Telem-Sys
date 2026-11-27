@@ -2,7 +2,7 @@
 setlocal
 
 echo ========================================================
-echo   Building UAV_GroundStation.exe (NRF24L01+ and GY-271)
+echo   Building UAV_GroundStation.exe (ESP-NOW Long Range + GY-271)
 echo ========================================================
 
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe

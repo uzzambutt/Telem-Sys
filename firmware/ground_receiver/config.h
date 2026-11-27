@@ -2,25 +2,18 @@
 #define GROUND_RX_CONFIG_H
 
 // ============================================================================
-//  ESP32 GROUND STATION RECEIVER (USB BRIDGE TO PC) - CONFIGURATION
-//  Radio : NRF24L01+ PA+LNA (VSPI)
+//  ESP32 GROUND STATION RECEIVER (USB BRIDGE TO PC) - ESP-NOW CONFIGURATION
+//  Radio  : Built-in ESP32 ESP-NOW Long Range (no external radio wiring needed!)
 //  PC Link: USB Serial COM Port @ 115200 baud -> UAV_GroundStation.exe
 // ============================================================================
 
-// --- NRF24L01+ PA+LNA RF Settings (MUST match uav_transmitter/config.h!) ----
-#define NRF_CE_PIN              17          // Chip Enable
-#define NRF_CSN_PIN             5           // VSPI Chip Select (SS)
-// VSPI hardware pins on ESP32 DevKit v1: SCK=GPIO18, MISO=GPIO19, MOSI=GPIO23
-
-#define RF_PIPE_ADDRESS         "UAV01"     // 5-byte RF pipe address (exact match on TX)
-#define RF_CHANNEL              108         // 2508 MHz (above Wi-Fi ch 1-11)
-
-// Ground RX also transmits hardware ACK Payloads back to the UAV:
-// Use RF24_PA_LOW for close bench testing, RF24_PA_HIGH/MAX outdoors.
-#define RF_DEFAULT_PA_LEVEL     RF24_PA_LOW
+// --- ESP-NOW Radio Settings (MUST match uav_transmitter/config.h!) ----------
+#define ESPNOW_CHANNEL          6           // Fixed Wi-Fi channel (1..11)
+#define ESPNOW_LONG_RANGE_MODE  true        // true = Espressif LR PHY (up to ~1 km LOS)
+#define DEFAULT_TX_POWER_LVL    3           // 0=MIN(8dBm), 1=LOW(14dBm), 2=HIGH(17dBm), 3=MAX(20dBm)
 
 // --- Status LED -------------------------------------------------------------
-#define STATUS_LED_PIN          2           // Blinks on every received RF packet pair
+#define STATUS_LED_PIN          2           // Blinks on every received ESP-NOW telemetry packet
 
 // --- USB Serial Link to UAV_GroundStation.exe -------------------------------
 #define PC_SERIAL_BAUD          115200

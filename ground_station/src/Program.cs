@@ -51,14 +51,14 @@ namespace UavGroundStation
             Directory.CreateDirectory(outDir);
             string reportPath = Path.Combine(outDir, "selftest_report.txt");
 
-            // 1. Verify exact ground_receiver.ino JSON line parsing (BMP280 + DHT11 + MPU6050 + GY-271 + NRF24)
+            // 1. Verify exact ground_receiver.ino ESP-NOW JSON line parsing (BMP280 + DHT11 + MPU6050 + GY-271 + ESP-NOW)
             string sampleBridgeJson =
                 "{\"seq\":42,\"ms\":4200,\"bmp_t\":25.41,\"pres\":1011.84,\"alt\":142.15,\"agl\":18.25,\"vs\":1.12," +
                 "\"dht_t\":25.0,\"hum\":52.0,\"ax\":0.015,\"ay\":-0.022,\"az\":0.998,\"gx\":1.20,\"gy\":-0.45,\"gz\":2.10," +
                 "\"roll\":6.40,\"pitch\":-2.15,\"yaw\":14.20,\"g\":1.00,\"imu_t\":29.80," +
                 "\"mx\":24.6,\"my\":-18.3,\"mz\":36.2,\"mag_b\":47.4,\"hdg\":143.25," +
-                "\"lqi\":98,\"rpd\":1,\"pa\":2,\"ok\":31,\"rate\":10}";
-            string sampleAckJson = "{\"ack\":\"MAGCAL\",\"cmd_id\":7,\"queued\":true}";
+                "\"lqi\":98,\"rssi\":-48,\"pa\":3,\"ok\":31,\"rate\":10}";
+            string sampleAckJson = "{\"ack\":\"MAGCAL\",\"cmd_id\":7,\"sent\":true}";
 
             TelemetryPacket parsed;
             string ackOut;
@@ -74,8 +74,8 @@ namespace UavGroundStation
                             Math.Abs(parsed.MagXUt - 24.6) < 0.01 &&
                             Math.Abs(parsed.MagFieldUt - 47.4) < 0.01 &&
                             parsed.RfLqiPct == 98 &&
-                            parsed.RfRpd == 1 &&
-                            parsed.RfPaName == "HIGH" &&
+                            parsed.RssiDbm == -48 &&
+                            parsed.RfPaName == "MAX" &&
                             parsed.BmpOk && parsed.DhtOk && parsed.MpuOk && parsed.MagOk && parsed.MagIsQmc &&
                             ackIsNotPkt && parsedAck == sampleAckJson;
 
@@ -87,7 +87,7 @@ namespace UavGroundStation
             using (TelemetryLogger logger = new TelemetryLogger())
             using (FlightSimulator sim = new FlightSimulator())
             {
-                logger.StartRecording(outDir, LogFileFormat.Both, "SelfTest NRF24+GY271");
+                logger.StartRecording(outDir, LogFileFormat.Both, "SelfTest ESPNOW+GY271");
                 if (parsed != null) logger.WritePacket(parsed);
 
                 sim.PacketGenerated += delegate(TelemetryPacket pkt)

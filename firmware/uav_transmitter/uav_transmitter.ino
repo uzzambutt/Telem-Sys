@@ -1,53 +1,58 @@
 /*
  * ============================================================================
- *  ESP32 UAV TELEMETRY TRANSMITTER (AIRBORNE NODE)
+ *  ESP32 UAV TELEMETRY TRANSMITTER (AIRBORNE NODE - ESP-NOW LONG RANGE)
  *  Sensors : BMP280  (I2C Barometer / Altimeter)
  *            DHT11   (Digital Ambient Temp & Humidity)
  *            MPU6050 (I2C 6-Axis IMU: Accelerometer + Gyroscope)
  *            GY-271  (I2C Magnetometer: Auto-detects QMC5883L or HMC5883L)
- *  Radio   : NRF24L01+ PA+LNA (VSPI, 250 kbps, Channel 108, CRC-16, ACK Cmds)
+ *  Radio   : Built-in ESP32 ESP-NOW Long Range (2.4 GHz, 20 dBm, zero pairing)
  *
  *  Required Arduino Libraries (install via Arduino Library Manager):
- *    1. RF24                     (by TMRh20)
- *    2. Adafruit BMP280 Library  (by Adafruit)
- *    3. DHT sensor library       (by Adafruit)
- *    (MPU6050 and GY-271 use built-in headers — no extra libraries needed!)
+ *    1. Adafruit BMP280 Library  (by Adafruit)
+ *    2. DHT sensor library       (by Adafruit)
+ *    (ESP-NOW, MPU6050, and GY-271 are built in — no extra libraries needed!)
  * ============================================================================
  */
 
 #include <Arduino.h>
 #include <Wire.h>
-#include <SPI.h>
-#include <RF24.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <esp_idf_version.h>
 #include <Adafruit_BMP280.h>
 #include <DHT.h>
 
 #include "config.h"
-#include "rf_protocol.h"
+#include "espnow_protocol.h"
 #include "mpu6050_driver.h"
 #include "gy271_driver.h"
 
 // --- Hardware Instances -----------------------------------------------------
-RF24 radio(NRF_CE_PIN, NRF_CSN_PIN);
 Adafruit_BMP280 bmp;
 DHT dht(DHT_PIN, DHT_TYPE);
 Mpu6050Driver imu;
 Gy271Driver mag;
 
-const uint8_t rfPipeAddr[6] = RF_PIPE_ADDRESS;
+static const uint8_t BROADCAST_MAC[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 // --- Radio & Telemetry State ------------------------------------------------
-bool radioOk = false;
+bool espNowOk = false;
 bool bmpOk = false;
 bool dhtOk = false;
 uint8_t bmpAddr = 0;
 
-uint8_t currentPaLevel = (uint8_t)RF_DEFAULT_PA_LEVEL;
+uint8_t currentTxPowerLvl = DEFAULT_TX_POWER_LVL;
 int telemetryRateHz = DEFAULT_TELEMETRY_HZ;
-uint16_t packetSeq = 0;
+uint32_t packetSeq = 0;
 uint16_t lastExecutedCmdId = 0;
-uint32_t txAckCount = 0;
-uint32_t txFailCount = 0;
+volatile uint32_t txOkCount = 0;
+volatile uint32_t txFailCount = 0;
+
+// Thread-safe incoming command handoff (Core 0 Wi-Fi callback -> Core 1 loop)
+portMUX_TYPE cmdMux = portMUX_INITIALIZER_UNLOCKED;
+volatile bool hasPendingCmd = false;
+EspNowCommandPacket pendingCmd;
 
 float seaLevelHpa = DEFAULT_SEA_LEVEL_HPA;
 float bmpTempC = 0.0f;
@@ -77,19 +82,6 @@ static float safeFloat(float v) {
     return (isnan(v) || isinf(v)) ? 0.0f : v;
 }
 
-static int16_t clampInt16(float v) {
-    if (isnan(v) || isinf(v)) return 0;
-    if (v > 32767.0f) return 32767;
-    if (v < -32768.0f) return -32768;
-    return (int16_t)lroundf(v);
-}
-
-static uint16_t clampUInt16(float v) {
-    if (isnan(v) || isinf(v) || v <= 0.0f) return 0;
-    if (v > 65535.0f) return 65535;
-    return (uint16_t)lroundf(v);
-}
-
 static uint8_t buildSensorMask() {
     uint8_t m = 0;
     if (bmpOk)               m |= HEALTH_BMP280_BIT;
@@ -101,26 +93,99 @@ static uint8_t buildSensorMask() {
     return m;
 }
 
-// --- NRF24L01+ PA+LNA Initialization ----------------------------------------
-static bool initRadio() {
-    SPI.begin(18, 19, 23, NRF_CSN_PIN);
-    if (!radio.begin()) {
-        radioOk = false;
+// --- ESP-NOW Callbacks (Compatible with ESP32 Arduino Core 2.x & 3.x) -------
+static void handleTxStatus(esp_now_send_status_t status) {
+    if (status == ESP_NOW_SEND_SUCCESS) {
+        txOkCount++;
+    } else {
+        txFailCount++;
+    }
+}
+
+#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+static void onDataSent(const wifi_tx_info_t *tx_info, esp_now_send_status_t status) {
+    (void)tx_info;
+    handleTxStatus(status);
+}
+#else
+static void onDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
+    (void)mac_addr;
+    handleTxStatus(status);
+}
+#endif
+
+static void handleIncomingBytes(const uint8_t *data, int len) {
+    if (!data || len != (int)sizeof(EspNowCommandPacket)) return;
+
+    EspNowCommandPacket cmd;
+    memcpy(&cmd, data, sizeof(cmd));
+    if (cmd.magic != ESPNOW_MAGIC || cmd.pktType != PKT_TYPE_COMMAND) return;
+
+    uint16_t expectedCrc = calcCrc16((const uint8_t *)&cmd, sizeof(cmd) - sizeof(cmd.crc16));
+    if (cmd.crc16 != expectedCrc) return;
+
+    portENTER_CRITICAL(&cmdMux);
+    memcpy(&pendingCmd, &cmd, sizeof(cmd));
+    hasPendingCmd = true;
+    portEXIT_CRITICAL(&cmdMux);
+}
+
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+static void onDataRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+    (void)info;
+    handleIncomingBytes(data, len);
+}
+#else
+static void onDataRecv(const uint8_t *mac, const uint8_t *data, int len) {
+    (void)mac;
+    handleIncomingBytes(data, len);
+}
+#endif
+
+// --- ESP-NOW Initialization -------------------------------------------------
+static bool initEspNow() {
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect(false, true);
+    delay(50);
+
+#if ESPNOW_LONG_RANGE_MODE
+    esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_LR);
+#else
+    esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+#endif
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_set_max_tx_power(txPowerLevelToQuarterDbm(currentTxPowerLvl));
+
+    if (esp_now_init() != ESP_OK) {
+        espNowOk = false;
         return false;
     }
 
-    radio.setChannel(RF_CHANNEL);
-    radio.setDataRate(RF24_250KBPS);           // Best sensitivity (-94 dBm) for PA+LNA range
-    radio.setCRCLength(RF24_CRC_16);           // 16-bit hardware CRC
-    radio.setPALevel((rf24_pa_dbm_e)currentPaLevel, true);
-    radio.enableDynamicPayloads();
-    radio.enableAckPayload();                  // Receive Ground -> UAV commands inside ACKs
-    radio.setRetries(5, 8);                    // 1500 us delay (required for 250 kbps + ACK payload)
-    radio.openWritingPipe(rfPipeAddr);
-    radio.stopListening();
+    esp_now_register_send_cb(onDataSent);
+    esp_now_register_recv_cb(onDataRecv);
 
-    radioOk = radio.isChipConnected();
-    return radioOk;
+    esp_now_peer_info_t peerInfo;
+    memset(&peerInfo, 0, sizeof(peerInfo));
+    memcpy(peerInfo.peer_addr, BROADCAST_MAC, 6);
+    peerInfo.channel = 0; // Use active locked interface channel (ESPNOW_CHANNEL)
+    peerInfo.encrypt = false;
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+    peerInfo.ifidx = WIFI_IF_STA;
+#endif
+
+    if (esp_now_is_peer_exist(BROADCAST_MAC)) {
+        esp_now_del_peer(BROADCAST_MAC);
+    }
+    if (esp_now_add_peer(&peerInfo) != ESP_OK) {
+        espNowOk = false;
+        return false;
+    }
+
+    espNowOk = true;
+    return true;
 }
 
 // --- Sensor Initialization & Sampling ---------------------------------------
@@ -216,14 +281,18 @@ static void attemptRecovery(unsigned long nowMs) {
     if (!mag.isHealthy() && mag.begin(Wire)) {
         Serial.printf("[REC]  GY-271 (%s) restored at 0x%02X\n", mag.chipName(), mag.address());
     }
-    if (!radioOk && initRadio()) {
-        Serial.println(F("[REC]  NRF24L01+ restored!"));
-    }
 }
 
-// --- Execute Ground -> UAV Command Received via NRF24 ACK Payload -----------
-static void handleAckCommand(const RfCommand &cmd) {
-    if (cmd.magic != RF_CMD_MAGIC || cmd.opcode == CMD_NONE) return;
+// --- Execute Ground -> UAV Command Received via ESP-NOW ---------------------
+static void processPendingCommand() {
+    if (!hasPendingCmd) return;
+
+    EspNowCommandPacket cmd;
+    portENTER_CRITICAL(&cmdMux);
+    memcpy(&cmd, &pendingCmd, sizeof(cmd));
+    hasPendingCmd = false;
+    portEXIT_CRITICAL(&cmdMux);
+
     if (cmd.cmdId != 0 && cmd.cmdId == lastExecutedCmdId) return;
     lastExecutedCmdId = cmd.cmdId;
 
@@ -272,12 +341,13 @@ static void handleAckCommand(const RfCommand &cmd) {
             break;
         }
 
-        case CMD_SET_PA_LEVEL: {
+        case CMD_SET_TX_POWER: {
             int p = (int)cmd.param;
             if (p >= 0 && p <= 3) {
-                currentPaLevel = (uint8_t)p;
-                radio.setPALevel((rf24_pa_dbm_e)currentPaLevel, true);
-                Serial.printf("[CMD]  RF PA Level -> %u\n", currentPaLevel);
+                currentTxPowerLvl = (uint8_t)p;
+                esp_wifi_set_max_tx_power(txPowerLevelToQuarterDbm(currentTxPowerLvl));
+                Serial.printf("[CMD]  TX Power -> level %u (%.1f dBm)\n",
+                              currentTxPowerLvl, txPowerLevelToQuarterDbm(currentTxPowerLvl) / 4.0f);
             }
             break;
         }
@@ -287,80 +357,56 @@ static void handleAckCommand(const RfCommand &cmd) {
     }
 }
 
-static void checkAckPayload() {
-    while (radio.isAckPayloadAvailable()) {
-        uint8_t len = radio.getDynamicPayloadSize();
-        if (len == sizeof(RfCommand)) {
-            RfCommand cmd;
-            radio.read(&cmd, sizeof(cmd));
-            handleAckCommand(cmd);
-        } else {
-            uint8_t dump[32];
-            radio.read(dump, len > 32 ? 32 : len);
-        }
-    }
-}
-
-// --- Transmit Paired 32-Byte RF Telemetry Frames ----------------------------
-static void transmitTelemetryPair(unsigned long nowMs) {
-    if (!radioOk) return;
+// --- Transmit Single Atomic 110-Byte ESP-NOW Telemetry Packet ---------------
+static void transmitTelemetry(unsigned long nowMs) {
+    if (!espNowOk) return;
 
     packetSeq++;
 
-    RfFrameA frameA;
-    frameA.frameType   = RF_FRAME_TYPE_A;
-    frameA.sensorMask  = buildSensorMask();
-    frameA.seq         = packetSeq;
-    frameA.uptimeMs    = (uint32_t)nowMs;
-    frameA.pressurePa  = (int32_t)lroundf(safeFloat(pressureHpa) * 100.0f);
-    frameA.altAslCm    = (int32_t)lroundf(safeFloat(rawAltM) * 100.0f);
-    frameA.altAglCm    = (int32_t)lroundf(safeFloat(relAltM) * 100.0f);
-    frameA.vspeedCms   = clampInt16(safeFloat(vspeedMs) * 100.0f);
-    frameA.rollCdeg    = clampInt16(safeFloat(imu.roll) * 100.0f);
-    frameA.pitchCdeg   = clampInt16(safeFloat(imu.pitch) * 100.0f);
-    frameA.yawCdeg     = clampInt16(safeFloat(imu.yaw) * 100.0f);
-    frameA.headingCdeg = clampUInt16(safeFloat(mag.headingDeg) * 100.0f);
-    frameA.rateHz      = (uint8_t)telemetryRateHz;
-    frameA.txPowerLvl  = currentPaLevel;
+    EspNowTelemetryPacket pkt;
+    pkt.magic       = ESPNOW_MAGIC;
+    pkt.pktType     = PKT_TYPE_TELEMETRY;
+    pkt.sensorMask  = buildSensorMask();
+    pkt.rateHz      = (uint8_t)telemetryRateHz;
+    pkt.txPowerLvl  = currentTxPowerLvl;
+    pkt.seq         = packetSeq;
+    pkt.uptimeMs    = (uint32_t)nowMs;
 
-    RfFrameB frameB;
-    frameB.frameType   = RF_FRAME_TYPE_B;
-    frameB.protocolVer = RF_PROTOCOL_VERSION;
-    frameB.seq         = packetSeq;
-    frameB.axMg        = clampInt16(safeFloat(imu.ax) * 1000.0f);
-    frameB.ayMg        = clampInt16(safeFloat(imu.ay) * 1000.0f);
-    frameB.azMg        = clampInt16(safeFloat(imu.az) * 1000.0f);
-    frameB.gxScaled    = clampInt16(safeFloat(imu.gx) * 50.0f);
-    frameB.gyScaled    = clampInt16(safeFloat(imu.gy) * 50.0f);
-    frameB.gzScaled    = clampInt16(safeFloat(imu.gz) * 50.0f);
-    frameB.magX_dUt    = clampInt16(safeFloat(mag.mx) * 10.0f);
-    frameB.magY_dUt    = clampInt16(safeFloat(mag.my) * 10.0f);
-    frameB.magZ_dUt    = clampInt16(safeFloat(mag.mz) * 10.0f);
-    frameB.bmpTempC100 = clampInt16(safeFloat(bmpTempC) * 100.0f);
-    frameB.dhtTempC10  = clampInt16(safeFloat(dhtTempC) * 10.0f);
-    frameB.dhtHumP10   = clampUInt16(safeFloat(dhtHumidity) * 10.0f);
-    frameB.imuTempC100 = clampInt16(safeFloat(imu.tempC) * 100.0f);
-    frameB.totalGMg    = clampUInt16(safeFloat(imu.totalG) * 1000.0f);
+    pkt.bmpTempC    = safeFloat(bmpTempC);
+    pkt.pressureHpa = safeFloat(pressureHpa);
+    pkt.altAslM     = safeFloat(rawAltM);
+    pkt.altAglM     = safeFloat(relAltM);
+    pkt.vspeedMs    = safeFloat(vspeedMs);
 
-    bool okA = radio.write(&frameA, sizeof(frameA));
-    if (okA) checkAckPayload();
+    pkt.dhtTempC    = safeFloat(dhtTempC);
+    pkt.dhtHumidity = safeFloat(dhtHumidity);
 
-    bool okB = radio.write(&frameB, sizeof(frameB));
-    if (okB) checkAckPayload();
+    pkt.ax          = safeFloat(imu.ax);
+    pkt.ay          = safeFloat(imu.ay);
+    pkt.az          = safeFloat(imu.az);
+    pkt.gx          = safeFloat(imu.gx);
+    pkt.gy          = safeFloat(imu.gy);
+    pkt.gz          = safeFloat(imu.gz);
+    pkt.roll        = safeFloat(imu.roll);
+    pkt.pitch       = safeFloat(imu.pitch);
+    pkt.yaw         = safeFloat(imu.yaw);
+    pkt.totalG      = safeFloat(imu.totalG);
+    pkt.imuTempC    = safeFloat(imu.tempC);
 
-    if (okA && okB) {
-        txAckCount++;
-    } else {
-        txFailCount++;
-        if (!radio.isChipConnected()) {
-            radioOk = false;
-        }
-    }
+    pkt.mx          = safeFloat(mag.mx);
+    pkt.my          = safeFloat(mag.my);
+    pkt.mz          = safeFloat(mag.mz);
+    pkt.magFieldUt  = safeFloat(mag.fieldUt);
+    pkt.headingDeg  = safeFloat(mag.headingDeg);
+
+    pkt.crc16       = calcCrc16((const uint8_t *)&pkt, sizeof(pkt) - sizeof(pkt.crc16));
+
+    esp_now_send(BROADCAST_MAC, (const uint8_t *)&pkt, sizeof(pkt));
 }
 
 static void updateLed(unsigned long nowMs) {
-    bool allSensorsOk = ((buildSensorMask() & 0x0F) == 0x0F) && radioOk;
-    unsigned long interval = allSensorsOk ? 500 : 140;
+    bool allOk = ((buildSensorMask() & 0x0F) == 0x0F) && espNowOk;
+    unsigned long interval = allOk ? 500 : 140;
     if (nowMs - lastLedMs >= interval) {
         lastLedMs = nowMs;
         ledState = !ledState;
@@ -376,9 +422,9 @@ void setup() {
     Serial.begin(SERIAL_BAUD);
     delay(400);
     Serial.println();
-    Serial.println(F("======================================================"));
-    Serial.println(F("  ESP32 UAV TRANSMITTER (NRF24L01+ PA+LNA + GY-271)"));
-    Serial.println(F("======================================================"));
+    Serial.println(F("=========================================================="));
+    Serial.println(F("  ESP32 UAV TRANSMITTER (ESP-NOW LONG RANGE + GY-271)"));
+    Serial.println(F("=========================================================="));
 
     // Shared I2C bus: BMP280 + MPU6050 + GY-271
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
@@ -413,12 +459,16 @@ void setup() {
         Serial.println(F("[MAG]  WARNING: GY-271 not found at 0x0D (QMC) or 0x1E (HMC)! Will retry."));
     }
 
-    // 5. NRF24L01+ PA+LNA
-    if (initRadio()) {
-        Serial.printf("[RF]   NRF24L01+ PA+LNA OK | Ch=%d (2508 MHz) | 250 kbps | Pipe=%s | PA=%u\n",
-                      RF_CHANNEL, RF_PIPE_ADDRESS, currentPaLevel);
+    // 5. ESP-NOW Long Range
+    if (initEspNow()) {
+        Serial.printf("[RF]   ESP-NOW OK | Mode=%s | Ch=%d | TxPwr=%.1f dBm | MAC=%s | Pkt=%u B\n",
+                      ESPNOW_LONG_RANGE_MODE ? "LR (Long Range)" : "Standard",
+                      ESPNOW_CHANNEL,
+                      txPowerLevelToQuarterDbm(currentTxPowerLvl) / 4.0f,
+                      WiFi.macAddress().c_str(),
+                      (unsigned int)sizeof(EspNowTelemetryPacket));
     } else {
-        Serial.println(F("[RF]   ERROR: NRF24L01+ not responding on VSPI! Check wiring & 3.3V cap."));
+        Serial.println(F("[RF]   ERROR: ESP-NOW init failed!"));
     }
 
     digitalWrite(STATUS_LED_PIN, LOW);
@@ -427,39 +477,42 @@ void setup() {
 void loop() {
     unsigned long nowMs = millis();
 
-    // 1. High-rate IMU fusion (50 Hz)
+    // 1. Process any command received from Ground Station
+    processPendingCommand();
+
+    // 2. High-rate IMU fusion (50 Hz)
     if (nowMs - lastImuMs >= IMU_LOOP_INTERVAL_MS) {
         lastImuMs = nowMs;
         imu.update(COMP_FILTER_ALPHA);
     }
 
-    // 2. GY-271 tilt-compensated magnetometer (40 Hz)
+    // 3. GY-271 tilt-compensated magnetometer (40 Hz)
     if (nowMs - lastMagMs >= MAG_READ_INTERVAL_MS) {
         lastMagMs = nowMs;
         mag.update(imu.roll, imu.pitch, MAGNETIC_DECLINATION_DEG);
     }
 
-    // 3. Barometer & DHT11
+    // 4. Barometer & DHT11
     sampleBmp280(nowMs);
     sampleDht11(nowMs);
 
-    // 4. Transmit RF telemetry pair at configured rate
+    // 5. Transmit ESP-NOW telemetry packet at configured rate
     unsigned long txInterval = (unsigned long)(1000 / telemetryRateHz);
     if (nowMs - lastTxMs >= txInterval) {
         lastTxMs = nowMs;
-        transmitTelemetryPair(nowMs);
+        transmitTelemetry(nowMs);
     }
 
-    // 5. Periodic recovery & status LED
+    // 6. Periodic sensor recovery & status LED
     attemptRecovery(nowMs);
     updateLed(nowMs);
 
-    // 6. Diagnostic USB summary every 3 s
+    // 7. Diagnostic USB summary every 3 s
     if (nowMs - lastStatPrintMs >= 3000) {
         lastStatPrintMs = nowMs;
-        Serial.printf("[TX]   seq=%u ack=%lu fail=%lu | AGL=%.2fm P=%.2fhPa | "
+        Serial.printf("[TX]   seq=%lu sent=%lu fail=%lu | AGL=%.2fm P=%.2fhPa | "
                       "T=%.1fC H=%.0f%% | R=%.1f P=%.1f HDG=%.1fdeg (|B|=%.1fuT) | mask=0x%02X\n",
-                      packetSeq, (unsigned long)txAckCount, (unsigned long)txFailCount,
+                      (unsigned long)packetSeq, (unsigned long)txOkCount, (unsigned long)txFailCount,
                       relAltM, pressureHpa, dhtTempC, dhtHumidity,
                       imu.roll, imu.pitch, mag.headingDeg, mag.fieldUt, buildSensorMask());
     }

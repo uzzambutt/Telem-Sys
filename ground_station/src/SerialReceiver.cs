@@ -26,7 +26,7 @@ namespace UavGroundStation
         {
             get
             {
-                return string.Format("NRF24 USB Bridge ({0} @ {1})", _portName ?? "", _baudRate);
+                return string.Format("ESP-NOW USB Bridge ({0} @ {1})", _portName ?? "", _baudRate);
             }
         }
 

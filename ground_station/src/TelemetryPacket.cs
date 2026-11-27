@@ -43,10 +43,10 @@ namespace UavGroundStation
         public double MagFieldUt { get; set; }
         public double HeadingDeg { get; set; }
 
-        // NRF24L01+ PA+LNA Link Metrics & Sensor Health
+        // ESP-NOW Long Range Link Metrics & Sensor Health
         public int RfLqiPct { get; set; }      // 0..100 % rolling packet link quality
-        public int RfRpd { get; set; }         // 1 = signal > -64 dBm, 0 = weaker
-        public int RfPaLevel { get; set; }     // 0=MIN, 1=LOW, 2=HIGH, 3=MAX
+        public int RssiDbm { get; set; }       // True per-packet RSSI in dBm (e.g. -48)
+        public int RfPaLevel { get; set; }     // 0=MIN(8dBm), 1=LOW(14dBm), 2=HIGH(17dBm), 3=MAX(20dBm)
         public int SensorHealthMask { get; set; }
         public int RateHz { get; set; }
 
@@ -89,8 +89,8 @@ namespace UavGroundStation
             TotalG = 1.0;
             PressureHpa = 1013.25;
             RfLqiPct = 100;
-            RfRpd = 1;
-            RfPaLevel = 1;
+            RssiDbm = -50;
+            RfPaLevel = 3;
             RateHz = 10;
         }
 
@@ -102,7 +102,7 @@ namespace UavGroundStation
                        "DHT_Temp_C,Humidity_pct,DewPoint_C,Ax_g,Ay_g,Az_g,Gx_dps,Gy_dps,Gz_dps," +
                        "Roll_deg,Pitch_deg,Yaw_deg,Total_G,IMU_Temp_C," +
                        "MagX_uT,MagY_uT,MagZ_uT,MagField_uT,Heading_deg," +
-                       "RF_LQI_pct,RF_RPD,RF_PA,BMP_OK,DHT_OK,MPU_OK,MAG_OK,Rate_Hz";
+                       "RF_LQI_pct,RF_RSSI_dBm,RF_TX_PWR,BMP_OK,DHT_OK,MPU_OK,MAG_OK,Rate_Hz";
             }
         }
 
@@ -112,14 +112,14 @@ namespace UavGroundStation
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "{0,-23} {1,5} {2,9} | {3,5} {4,7} {5,6} {6,6} {7,5} | {8,4} {9,4} | {10,6} {11,6} {12,6} | {13,5} {14,5} {15,5} {16,4} | {17,5} {18,5} {19,5} {20,5} {21,5} | {22,3} {23,3} {24,-4}",
+                    "{0,-23} {1,5} {2,9} | {3,5} {4,7} {5,6} {6,6} {7,5} | {8,4} {9,4} | {10,6} {11,6} {12,6} | {13,5} {14,5} {15,5} {16,4} | {17,5} {18,5} {19,5} {20,5} {21,5} | {22,3} {23,4} {24,-4}",
                     "LocalTime", "Seq", "Uptime_ms",
                     "BmpT", "Pres", "AltASL", "AltAGL", "VSpd",
                     "DhtT", "Hum%",
                     "Ax_g", "Ay_g", "Az_g",
                     "Roll", "Ptch", "Yaw", "TotG",
                     "Hdg", "MagX", "MagY", "MagZ", "|B|",
-                    "LQI", "RPD", "Hlth");
+                    "LQI", "RSSI", "Hlth");
             }
         }
 
@@ -150,7 +150,7 @@ namespace UavGroundStation
                 ImuTempC,
                 MagXUt, MagYUt, MagZUt, MagFieldUt, HeadingDeg,
                 RfLqiPct,
-                RfRpd,
+                RssiDbm,
                 RfPaName,
                 BmpOk ? 1 : 0,
                 DhtOk ? 1 : 0,
@@ -166,7 +166,7 @@ namespace UavGroundStation
             string health = (BmpOk ? "B" : "-") + (DhtOk ? "D" : "-") + (MpuOk ? "M" : "-") + (MagOk ? "G" : "-");
             return string.Format(
                 inv,
-                "{0,-23} {1,5} {2,9} | {3,5:F1} {4,7:F2} {5,6:F1} {6,6:F2} {7,5:F1} | {8,4:F1} {9,4:F0} | {10,6:F3} {11,6:F3} {12,6:F3} | {13,5:F1} {14,5:F1} {15,5:F1} {16,4:F2} | {17,5:F1} {18,5:F1} {19,5:F1} {20,5:F1} {21,5:F1} | {22,3} {23,3} {24,-4}",
+                "{0,-23} {1,5} {2,9} | {3,5:F1} {4,7:F2} {5,6:F1} {6,6:F2} {7,5:F1} | {8,4:F1} {9,4:F0} | {10,6:F3} {11,6:F3} {12,6:F3} | {13,5:F1} {14,5:F1} {15,5:F1} {16,4:F2} | {17,5:F1} {18,5:F1} {19,5:F1} {20,5:F1} {21,5:F1} | {22,3} {23,4} {24,-4}",
                 LocalTime.ToString("yyyy-MM-dd HH:mm:ss.fff", inv),
                 Seq,
                 EspUptimeMs,
@@ -182,7 +182,7 @@ namespace UavGroundStation
                 TotalG,
                 HeadingDeg, MagXUt, MagYUt, MagZUt, MagFieldUt,
                 RfLqiPct,
-                RfRpd > 0 ? "HI" : "LO",
+                RssiDbm,
                 health);
         }
 
@@ -289,10 +289,10 @@ namespace UavGroundStation
                 p.MagFieldUt = GetDouble(fields, "mag_b", 0.0);
                 p.HeadingDeg = GetDouble(fields, "hdg", 0.0);
 
-                // NRF24L01+ RF fields
+                // ESP-NOW Long Range RF fields
                 p.RfLqiPct = GetInt(fields, "lqi", 100);
-                p.RfRpd = GetInt(fields, "rpd", 1);
-                p.RfPaLevel = GetInt(fields, "pa", 1);
+                p.RssiDbm = GetInt(fields, "rssi", -50);
+                p.RfPaLevel = GetInt(fields, "pa", 3);
                 p.SensorHealthMask = GetInt(fields, "ok", 0x0F);
                 p.RateHz = GetInt(fields, "rate", 10);
 

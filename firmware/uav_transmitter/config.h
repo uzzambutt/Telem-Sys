@@ -2,24 +2,15 @@
 #define UAV_TX_CONFIG_H
 
 // ============================================================================
-//  ESP32 UAV TRANSMITTER (AIRBORNE NODE) - CONFIGURATION
+//  ESP32 UAV TRANSMITTER (AIRBORNE NODE) - ESP-NOW CONFIGURATION
 //  Sensors: BMP280 + DHT11 + MPU6050 + GY-271 (QMC5883L / HMC5883L)
-//  Radio  : NRF24L01+ PA+LNA (VSPI)
+//  Radio  : Built-in ESP32 ESP-NOW Long Range (2.4 GHz, Zero-Config Broadcast)
 // ============================================================================
 
-// --- NRF24L01+ PA+LNA RF Settings (MUST match ground_receiver/config.h!) ----
-#define NRF_CE_PIN              17          // Chip Enable
-#define NRF_CSN_PIN             5           // VSPI Chip Select (SS)
-// VSPI hardware pins on ESP32 DevKit v1: SCK=GPIO18, MISO=GPIO19, MOSI=GPIO23
-
-#define RF_PIPE_ADDRESS         "UAV01"     // 5-byte RF pipe address (exact match on RX)
-#define RF_CHANNEL              108         // 2508 MHz (above Wi-Fi ch 1-11 for clean range)
-
-// Default PA Level:
-//   RF24_PA_MIN  (0) / RF24_PA_LOW  (1) -> Best for bench testing (< 2 m apart, avoids LNA saturation)
-//   RF24_PA_HIGH (2) / RF24_PA_MAX  (3) -> Best for outdoor long-range flight (requires solid 3.3V supply + 100uF cap!)
-// Can also be changed live from UAV_GroundStation.exe!
-#define RF_DEFAULT_PA_LEVEL     RF24_PA_LOW
+// --- ESP-NOW Radio Settings (MUST match ground_receiver/config.h!) ----------
+#define ESPNOW_CHANNEL          6           // Fixed Wi-Fi channel (1..11)
+#define ESPNOW_LONG_RANGE_MODE  true        // true = Espressif LR PHY (up to ~1 km LOS)
+#define DEFAULT_TX_POWER_LVL    3           // 0=MIN(8dBm), 1=LOW(14dBm), 2=HIGH(17dBm), 3=MAX(20dBm)
 
 // --- Shared I2C Bus (BMP280 + MPU6050 + GY-271) -----------------------------
 #define I2C_SDA_PIN             21
@@ -40,8 +31,8 @@
 #define COMP_FILTER_ALPHA           0.96f       // Complementary filter gyro weight
 #define MAG_CALIB_DURATION_MS       10000       // 10-second figure-8 calibration on MAGCAL cmd
 
-// --- Sampling & RF Transmit Rates -------------------------------------------
-#define DEFAULT_TELEMETRY_HZ    10          // Default RF frame-pair rate (1..25 Hz)
+// --- Sampling & ESP-NOW Transmit Rates --------------------------------------
+#define DEFAULT_TELEMETRY_HZ    10          // Default packet rate (1..25 Hz)
 #define MIN_TELEMETRY_HZ        1
 #define MAX_TELEMETRY_HZ        25
 #define IMU_LOOP_INTERVAL_MS    20          // 50 Hz internal IMU fusion
