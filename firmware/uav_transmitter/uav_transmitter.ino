@@ -277,6 +277,9 @@ static void attemptRecovery(unsigned long nowMs) {
     }
     if (!imu.isHealthy() && imu.begin(Wire)) {
         Serial.printf("[REC]  MPU6050 restored at 0x%02X\n", imu.address());
+        if (!imu.isCalibrated()) {
+            imu.calibrate(IMU_CALIB_SAMPLES);
+        }
     }
     if (!mag.isHealthy() && mag.begin(Wire)) {
         Serial.printf("[REC]  GY-271 (%s) restored at 0x%02X\n", mag.chipName(), mag.address());
@@ -308,9 +311,11 @@ static void processPendingCommand() {
             break;
 
         case CMD_CALIB_IMU:
-            Serial.println(F("[CMD]  CALIB IMU started..."));
-            imu.calibrate(IMU_CALIB_SAMPLES);
-            Serial.println(F("[CMD]  CALIB IMU done."));
+            Serial.println(F("[CMD]  CALIB IMU started (setting current 3D pose as zero)..."));
+            if (imu.calibrate(IMU_CALIB_SAMPLES)) {
+                Serial.printf("[CMD]  CALIB IMU done (raw g=[%.2f, %.2f, %.2f] -> zeroed [0, 0, +1g]).\n",
+                              imu.calRawGx, imu.calRawGy, imu.calRawGz);
+            }
             break;
 
         case CMD_CALIB_MAG:
@@ -443,11 +448,13 @@ void setup() {
     dht.begin();
     Serial.printf("[DHT]  DHT11 on GPIO%d (poll every %d ms)\n", DHT_PIN, DHT_READ_INTERVAL_MS);
 
-    // 3. MPU6050
+    // 3. MPU6050 (3D auto-zeroing works in ANY chip mounting orientation!)
     if (imu.begin(Wire)) {
-        Serial.printf("[IMU]  MPU6050 OK at 0x%02X - calibrating (keep UAV level)...\n", imu.address());
-        imu.calibrate(IMU_CALIB_SAMPLES);
-        Serial.println(F("[IMU]  MPU6050 calibration complete."));
+        Serial.printf("[IMU]  MPU6050 OK at 0x%02X - locking current 3D orientation as zero (keep UAV still)...\n", imu.address());
+        if (imu.calibrate(IMU_CALIB_SAMPLES)) {
+            Serial.printf("[IMU]  Auto-zero complete! Raw g=[%.2f, %.2f, %.2f] -> Body [0.00, 0.00, +1.00g], R=0 P=0 Y=0\n",
+                          imu.calRawGx, imu.calRawGy, imu.calRawGz);
+        }
     } else {
         Serial.println(F("[IMU]  WARNING: MPU6050 not found at 0x68/0x69! Will retry."));
     }
