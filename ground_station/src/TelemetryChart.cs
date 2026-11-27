@@ -41,7 +41,7 @@ namespace UavGroundStation
                      ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.ResizeRedraw, true);
             BackColor = Color.FromArgb(22, 27, 34);
-            MinimumSize = new Size(200, 120);
+            MinimumSize = new Size(180, 95);
         }
 
         public void AddSeries(string name, string unit, Color color)
@@ -89,34 +89,34 @@ namespace UavGroundStation
                 g.FillRectangle(bg, 0, 0, w, h);
             }
 
-            // Header bar with title & live legend values
-            using (Font titleFont = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+            // Two-row compact header so title & multi-series live legend NEVER overlap at any DPI
+            using (Font titleFont = new Font("Segoe UI", 7.4f, FontStyle.Bold))
             using (SolidBrush titleBrush = new SolidBrush(Color.FromArgb(203, 213, 225)))
             {
-                g.DrawString(_title, titleFont, titleBrush, 10, 6);
+                g.DrawString(_title, titleFont, titleBrush, 8, 3);
             }
 
             CultureInfo inv = CultureInfo.InvariantCulture;
-            using (Font legendFont = new Font("Consolas", 8.0f, FontStyle.Bold))
+            using (Font legendFont = new Font("Consolas", 7.0f, FontStyle.Bold))
             {
-                float rightX = w - 10;
+                float rightX = w - 6;
                 for (int i = _series.Count - 1; i >= 0; i--)
                 {
                     ChartSeries s = _series[i];
                     string valStr = s.Values.Count > 0
-                        ? string.Format(inv, "{0}: {1:0.0}{2}", s.Name, s.Values[s.Values.Count - 1], s.Unit)
-                        : string.Format(inv, "{0}: --", s.Name);
+                        ? string.Format(inv, "{0}:{1:0.0}{2}", s.Name, s.Values[s.Values.Count - 1], s.Unit)
+                        : string.Format(inv, "{0}:--", s.Name);
                     SizeF sz = g.MeasureString(valStr, legendFont);
                     rightX -= (sz.Width + 10);
                     using (SolidBrush sb = new SolidBrush(s.LineColor))
                     {
-                        g.FillRectangle(sb, rightX, 9, 7, 7);
-                        g.DrawString(valStr, legendFont, sb, rightX + 9, 6);
+                        g.FillRectangle(sb, rightX, 24, 6, 6);
+                        g.DrawString(valStr, legendFont, sb, rightX + 8, 20);
                     }
                 }
             }
 
-            RectangleF plot = new RectangleF(46, 26, w - 58, h - 38);
+            RectangleF plot = new RectangleF(48, 38, w - 58, h - 46);
             if (plot.Width < 20 || plot.Height < 20) return;
 
             using (SolidBrush plotBg = new SolidBrush(Color.FromArgb(13, 17, 23)))

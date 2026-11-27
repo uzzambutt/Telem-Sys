@@ -27,13 +27,14 @@ namespace UavGroundStation
             if (args != null && args.Length >= 1 &&
                 args[0].Equals("--smoke-gui", StringComparison.OrdinalIgnoreCase))
             {
+                string shotPath = args.Length >= 2 ? args[1] : null;
                 try { SetProcessDPIAware(); } catch { }
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (MainForm form = new MainForm())
                 {
-                    form.EnableGuiSmokeMode();
+                    form.EnableGuiSmokeMode(shotPath);
                     Application.Run(form);
                     return form.SmokePacketsRendered >= 5 ? 0 : 3;
                 }
