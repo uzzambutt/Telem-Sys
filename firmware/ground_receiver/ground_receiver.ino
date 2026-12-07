@@ -205,6 +205,24 @@ static void handlePcCommand(String cmd) {
         return;
     }
 
+    if (cmd.equalsIgnoreCase("ALIGN_NOSE")) {
+        sendEspNowCommand(CMD_ALIGN_NOSE, 0, "ALIGN_NOSE");
+        return;
+    }
+
+    if (cmd.equalsIgnoreCase("ROT90")) {
+        sendEspNowCommand(CMD_SET_YAW_OFF, 9999, "ROT90");
+        return;
+    }
+
+    if (cmd.startsWith("YAW:") || cmd.startsWith("yaw:")) {
+        float deg = cmd.substring(4).toFloat();
+        while (deg < 0.0f) deg += 360.0f;
+        while (deg >= 360.0f) deg -= 360.0f;
+        sendEspNowCommand(CMD_SET_YAW_OFF, (int32_t)lroundf(deg * 10.0f), "YAW");
+        return;
+    }
+
     if (cmd.startsWith("RATE:") || cmd.startsWith("rate:")) {
         int hz = cmd.substring(5).toInt();
         if (hz < 1) hz = 1;

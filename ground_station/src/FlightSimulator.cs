@@ -80,6 +80,14 @@ namespace UavGroundStation
                 _magCalEndS = _simTimeS + 10.0;
                 RaiseAck("{\"ack\":\"MAGCAL\",\"sim\":true,\"duration_s\":10}");
             }
+            else if (c.Equals("ALIGN_NOSE", StringComparison.OrdinalIgnoreCase))
+            {
+                RaiseAck("{\"ack\":\"ALIGN_NOSE\",\"sim\":true,\"sent\":true}");
+            }
+            else if (c.Equals("ROT90", StringComparison.OrdinalIgnoreCase))
+            {
+                RaiseAck("{\"ack\":\"ROT90\",\"sim\":true,\"sent\":true}");
+            }
             else if (c.StartsWith("RATE:", StringComparison.OrdinalIgnoreCase))
             {
                 int r;

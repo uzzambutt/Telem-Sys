@@ -10,10 +10,13 @@
 //  - Auto-detects I2C address 0x68 or 0x69
 //  - Supports genuine InvenSense MPU6050 and common compatible clones
 //  - 44 Hz DLPF for UAV vibration suppression
-//  - Arbitrary-Orientation 3D Auto-Zeroing: builds a proper 3x3 Rodrigues
-//    mounting rotation matrix during calibration so ANY chip orientation
-//    (flat, tilted, 90-deg vertical, sideways, or upside-down) becomes
-//    Roll=0, Pitch=0, Yaw=0, Accel=(0, 0, +1g) with correctly aligned gyro axes!
+//  - Full 3D Arbitrary-Orientation Alignment:
+//      R_mount = R_z(yawOffsetDeg) * R_level
+//    1) Startup/Cal IMU locks ANY gravity orientation (flat, tilted, vertical,
+//       upside-down) to Body (0, 0, +1g), Roll=0, Pitch=0, Yaw=0.
+//    2) Set Nose (alignNoseFromPitchUp) OR Rot 90 deg rotates horizontal X/Y
+//       axes so placing the gyro SIDE, BACK, or ANY 360-deg angle forward
+//       aligns pitch & roll axes cleanly (both accel and gyro rotated together).
 // ============================================================================
 
 class Mpu6050Driver {
@@ -24,7 +27,6 @@ public:
     float roll, pitch, yaw;     // Attitude in degrees (0, 0, 0 at zero pose)
     float totalG;               // Magnitude of acceleration vector in g
 
-    // Last captured raw gravity direction (for Serial diagnostics)
     float calRawGx, calRawGy, calRawGz;
 
     Mpu6050Driver()
@@ -41,8 +43,10 @@ public:
           _filterSeeded(false),
           _errorCount(0),
           _lastUpdateUs(0),
-          _gxBias(0), _gyBias(0), _gzBias(0) {
-        setIdentityRotation();
+          _gxBias(0), _gyBias(0), _gzBias(0),
+          _yawOffsetDeg(0.0f) {
+        setIdentityLevelRotation();
+        rebuildCombinedRotation();
     }
 
     bool begin(TwoWire &wire = Wire) {
@@ -71,10 +75,29 @@ public:
     bool isHealthy() const { return _healthy; }
     bool isCalibrated() const { return _calibrated; }
     uint8_t address() const { return _addr; }
+    float yawOffsetDeg() const { return _yawOffsetDeg; }
 
-    // Captures gyro zero-rate bias AND computes the exact 3x3 mounting alignment
-    // rotation matrix R_mount that maps the current arbitrary gravity vector to (0, 0, +1g).
-    // Keep the UAV still in its desired "zero/level" reference pose (~0.5 s).
+    // Set horizontal mounting rotation around body Z axis (degrees, e.g. 0, 90, 180, 270).
+    // Preserves the gravity-leveling matrix _rLevel and immediately updates accel + gyro mapping.
+    void setYawOffsetDeg(float deg) {
+        while (deg < 0.0f)    deg += 360.0f;
+        while (deg >= 360.0f) deg -= 360.0f;
+        _yawOffsetDeg = deg;
+        rebuildCombinedRotation();
+        _filterSeeded = false; // Re-seed Roll/Pitch immediately from rotated frame
+    }
+
+    // Step horizontal mounting rotation by +90 deg (snapped cleanly to 0, 90, 180, 270).
+    float rotateYaw90() {
+        int quad = ((int)lroundf(_yawOffsetDeg / 90.0f) + 1) % 4;
+        if (quad < 0) quad += 4;
+        setYawOffsetDeg(quad * 90.0f);
+        return _yawOffsetDeg;
+    }
+
+    // Captures gyro zero-rate bias AND computes 3x3 gravity-leveling matrix _rLevel
+    // so the current arbitrary 3D orientation becomes (0, 0, +1g), Roll=0, Pitch=0, Yaw=0.
+    // Preserves the configured horizontal _yawOffsetDeg!
     bool calibrate(int samples = 250) {
         if (!_wire || !_healthy) return false;
 
@@ -113,16 +136,12 @@ public:
 
         float norm = sqrtf(avgAx * avgAx + avgAy * avgAy + avgAz * avgAz);
         if (norm > 0.2f) {
-            // Unit "Up" vector expressed in raw MPU6050 sensor coordinates
-            float ux = avgAx / norm;
-            float uy = avgAy / norm;
-            float uz = avgAz / norm;
-            buildAlignmentRotation(ux, uy, uz);
+            buildLevelRotation(avgAx / norm, avgAy / norm, avgAz / norm);
         } else {
-            setIdentityRotation();
+            setIdentityLevelRotation();
         }
+        rebuildCombinedRotation();
 
-        // Force exact zero starting attitude
         ax = 0.0f;
         ay = 0.0f;
         az = 1.0f;
@@ -133,6 +152,48 @@ public:
         _calibrated = true;
         _filterSeeded = true;
         _lastUpdateUs = micros();
+        return true;
+    }
+
+    // Auto-detects the forward NOSE axis for ANY 360-deg horizontal mounting angle!
+    // Usage: After level startup/Cal IMU, tilt the UAV's NOSE UP ~25-35 deg and call this.
+    // The leveled horizontal gravity projection points straight along the true nose axis,
+    // so yawOffset = -atan2(aLy, aLx) aligns nose -> +X (pitch up = +pitch, roll = 0).
+    bool alignNoseFromPitchUp(int samples = 60) {
+        if (!_wire || !_healthy) return false;
+
+        double sumAx = 0.0, sumAy = 0.0, sumAz = 0.0;
+        int valid = 0;
+
+        for (int i = 0; i < samples; i++) {
+            int16_t rawAx, rawAy, rawAz, rawTemp, rawGx, rawGy, rawGz;
+            if (readRaw(rawAx, rawAy, rawAz, rawTemp, rawGx, rawGy, rawGz)) {
+                sumAx += rawAx / ACCEL_SCALE;
+                sumAy += rawAy / ACCEL_SCALE;
+                sumAz += rawAz / ACCEL_SCALE;
+                valid++;
+            }
+            delay(3);
+        }
+        if (valid < samples / 2) return false;
+
+        float sax = (float)(sumAx / valid);
+        float say = (float)(sumAy / valid);
+        float saz = (float)(sumAz / valid);
+
+        // Apply only the gravity-leveling matrix _rLevel (pre-yaw)
+        float aLx = _rLevel[0][0] * sax + _rLevel[0][1] * say + _rLevel[0][2] * saz;
+        float aLy = _rLevel[1][0] * sax + _rLevel[1][1] * say + _rLevel[1][2] * saz;
+
+        // Require at least ~12 deg nose-up tilt (horiz >= 0.20g) so flat noise can't corrupt it
+        float horiz = sqrtf(aLx * aLx + aLy * aLy);
+        if (horiz < 0.20f) {
+            return false;
+        }
+
+        // Rotate horizontal vector (aLx, aLy) onto (+horiz, 0) => psi = -atan2(aLy, aLx)
+        float psiDeg = -atan2f(aLy, aLx) * 57.2957795f;
+        setYawOffsetDeg(psiDeg);
         return true;
     }
 
@@ -158,7 +219,6 @@ public:
             dt = 0.02f;
         }
 
-        // Sensor-frame calibrated accel (g) and bias-corrected gyro (deg/s)
         float sax = rawAx / ACCEL_SCALE;
         float say = rawAy / ACCEL_SCALE;
         float saz = rawAz / ACCEL_SCALE;
@@ -167,7 +227,7 @@ public:
         float sgy = (rawGy / GYRO_SCALE) - _gyBias;
         float sgz = (rawGz / GYRO_SCALE) - _gzBias;
 
-        // Rotate both accel and gyro into the zeroed UAV body frame via R_mount
+        // Rotate both accel and gyro into the aligned UAV body frame via R_mount = R_z * R_level
         ax = _r[0][0] * sax + _r[0][1] * say + _r[0][2] * saz;
         ay = _r[1][0] * sax + _r[1][1] * say + _r[1][2] * saz;
         az = _r[2][0] * sax + _r[2][1] * say + _r[2][2] * saz;
@@ -179,7 +239,7 @@ public:
         tempC = (rawTemp / 340.0f) + 36.53f;
         totalG = sqrtf(ax * ax + ay * ay + az * az);
 
-        // Aviation sign convention (+X forward, +Z up):
+        // Aviation sign convention (+X forward, +Y left wing, +Z up):
         //   Pitch nose UP   -> ax > 0, gy < 0 -> +pitch (aircraft symbol into SKY)
         //   Pitch nose DOWN -> ax < 0, gy > 0 -> -pitch (aircraft symbol into GROUND)
         float accelRoll  = atan2f(ay, az) * 57.2957795f;
@@ -193,7 +253,6 @@ public:
         } else {
             float blendAlpha = (totalG > 0.65f && totalG < 1.35f) ? alpha : 0.995f;
 
-            // Shortest-angle wrap for roll so crossing +/-180 deg never glitches
             float predRoll = roll + gx * dt;
             float rollErr = accelRoll - predRoll;
             if (rollErr > 180.0f)  rollErr -= 360.0f;
@@ -234,37 +293,51 @@ private:
     unsigned long _lastUpdateUs;
 
     float _gxBias, _gyBias, _gzBias;
-    float _r[3][3]; // 3x3 mounting alignment rotation matrix (sensor -> leveled body)
+    float _yawOffsetDeg;
+    float _rLevel[3][3]; // Gravity-leveling rotation (sensor -> leveled Z-up)
+    float _r[3][3];      // Combined rotation R = R_z(_yawOffsetDeg) * _rLevel
 
-    void setIdentityRotation() {
-        _r[0][0] = 1.0f; _r[0][1] = 0.0f; _r[0][2] = 0.0f;
-        _r[1][0] = 0.0f; _r[1][1] = 1.0f; _r[1][2] = 0.0f;
-        _r[2][0] = 0.0f; _r[2][1] = 0.0f; _r[2][2] = 1.0f;
+    void setIdentityLevelRotation() {
+        _rLevel[0][0] = 1.0f; _rLevel[0][1] = 0.0f; _rLevel[0][2] = 0.0f;
+        _rLevel[1][0] = 0.0f; _rLevel[1][1] = 1.0f; _rLevel[1][2] = 0.0f;
+        _rLevel[2][0] = 0.0f; _rLevel[2][1] = 0.0f; _rLevel[2][2] = 1.0f;
     }
 
-    // Exact shortest-arc 3D Rodrigues rotation matrix mapping unit vector u=(ux,uy,uz) to (0,0,+1).
-    // Properly handles ALL 3D orientations including vertical (uz=0) and upside-down (uz=-1).
-    void buildAlignmentRotation(float ux, float uy, float uz) {
+    void buildLevelRotation(float ux, float uy, float uz) {
         if (uz < -0.9995f) {
-            // Mounted upside-down: 180-deg proper right-handed rotation around X axis
-            _r[0][0] =  1.0f; _r[0][1] =  0.0f; _r[0][2] =  0.0f;
-            _r[1][0] =  0.0f; _r[1][1] = -1.0f; _r[1][2] =  0.0f;
-            _r[2][0] =  0.0f; _r[2][1] =  0.0f; _r[2][2] = -1.0f;
+            _rLevel[0][0] =  1.0f; _rLevel[0][1] =  0.0f; _rLevel[0][2] =  0.0f;
+            _rLevel[1][0] =  0.0f; _rLevel[1][1] = -1.0f; _rLevel[1][2] =  0.0f;
+            _rLevel[2][0] =  0.0f; _rLevel[2][1] =  0.0f; _rLevel[2][2] = -1.0f;
             return;
         }
 
         float f = 1.0f / (1.0f + uz);
-        _r[0][0] = 1.0f - f * ux * ux;
-        _r[0][1] = -f * ux * uy;
-        _r[0][2] = -ux;
+        _rLevel[0][0] = 1.0f - f * ux * ux;
+        _rLevel[0][1] = -f * ux * uy;
+        _rLevel[0][2] = -ux;
 
-        _r[1][0] = -f * ux * uy;
-        _r[1][1] = 1.0f - f * uy * uy;
-        _r[1][2] = -uy;
+        _rLevel[1][0] = -f * ux * uy;
+        _rLevel[1][1] = 1.0f - f * uy * uy;
+        _rLevel[1][2] = -uy;
 
-        _r[2][0] = ux;
-        _r[2][1] = uy;
-        _r[2][2] = uz;
+        _rLevel[2][0] = ux;
+        _rLevel[2][1] = uy;
+        _rLevel[2][2] = uz;
+    }
+
+    void rebuildCombinedRotation() {
+        float rad = _yawOffsetDeg * 0.0174532925f;
+        float c = cosf(rad);
+        float s = sinf(rad);
+
+        // R = R_z(rad) * R_level
+        for (int col = 0; col < 3; col++) {
+            float l0 = _rLevel[0][col];
+            float l1 = _rLevel[1][col];
+            _r[0][col] = c * l0 - s * l1;
+            _r[1][col] = s * l0 + c * l1;
+            _r[2][col] = _rLevel[2][col];
+        }
     }
 
     bool writeReg(uint8_t reg, uint8_t val) {

@@ -68,6 +68,8 @@ namespace UavGroundStation
 
         private Button _btnTare;
         private Button _btnCalibImu;
+        private Button _btnAlignNose;
+        private Button _btnRot90;
         private Button _btnCalibMag;
         private ComboBox _cmbPaLevel;
         private Button _btnSetPa;
@@ -303,6 +305,8 @@ namespace UavGroundStation
             _cmbPaLevel.Margin = new Padding(2, 2, 2, 0);
 
             _btnCalibMag = MakeFlowButton("Cal Mag", 0, 27, Color.FromArgb(13, 148, 136));
+            _btnRot90 = MakeFlowButton("Rot 90\u00B0", 0, 27, Color.FromArgb(124, 58, 237));
+            _btnAlignNose = MakeFlowButton("Set Nose", 0, 27, Color.FromArgb(180, 83, 9));
             _btnCalibImu = MakeFlowButton("Cal IMU", 0, 27, Color.FromArgb(146, 64, 14));
             _btnTare = MakeFlowButton("Tare", 0, 27, Color.FromArgb(30, 64, 175));
 
@@ -312,6 +316,8 @@ namespace UavGroundStation
             cmdFlow.Controls.Add(_btnSetPa);
             cmdFlow.Controls.Add(_cmbPaLevel);
             cmdFlow.Controls.Add(_btnCalibMag);
+            cmdFlow.Controls.Add(_btnRot90);
+            cmdFlow.Controls.Add(_btnAlignNose);
             cmdFlow.Controls.Add(_btnCalibImu);
             cmdFlow.Controls.Add(_btnTare);
 
@@ -494,6 +500,16 @@ namespace UavGroundStation
 
             _btnTare.Click += delegate { SendUavCommand("TARE"); };
             _btnCalibImu.Click += delegate { SendUavCommand("CALIB"); };
+            _btnAlignNose.Click += delegate
+            {
+                SendUavCommand("ALIGN_NOSE");
+                AppendConsole("Set Nose sent: hold the UAV's nose pitched UP ~25-35 deg while clicking Set Nose to auto-align ANY side/horizontal mounting angle (saved to ESP32 flash).", AccentAmber);
+            };
+            _btnRot90.Click += delegate
+            {
+                SendUavCommand("ROT90");
+                AppendConsole("Rot 90\u00B0 sent: rotating IMU horizontal axes by +90\u00B0 and saving to ESP32 flash.", AccentPurple);
+            };
             _btnCalibMag.Click += delegate
             {
                 SendUavCommand("MAGCAL");

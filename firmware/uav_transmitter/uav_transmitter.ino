@@ -20,6 +20,7 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <esp_idf_version.h>
+#include <Preferences.h>
 #include <Adafruit_BMP280.h>
 #include <DHT.h>
 
@@ -33,6 +34,7 @@ Adafruit_BMP280 bmp;
 DHT dht(DHT_PIN, DHT_TYPE);
 Mpu6050Driver imu;
 Gy271Driver mag;
+Preferences imuPrefs;
 
 static const uint8_t BROADCAST_MAC[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
@@ -286,6 +288,24 @@ static void attemptRecovery(unsigned long nowMs) {
     }
 }
 
+static void saveYawOffsetToFlash(float deg) {
+    if (imuPrefs.begin("uav_imu", false)) {
+        imuPrefs.putFloat("yaw_off", deg);
+        imuPrefs.end();
+    }
+}
+
+static float loadYawOffsetFromFlash() {
+    float deg = IMU_DEFAULT_YAW_OFFSET_DEG;
+    if (imuPrefs.begin("uav_imu", true)) {
+        if (imuPrefs.isKey("yaw_off")) {
+            deg = imuPrefs.getFloat("yaw_off", IMU_DEFAULT_YAW_OFFSET_DEG);
+        }
+        imuPrefs.end();
+    }
+    return deg;
+}
+
 // --- Execute Ground -> UAV Command Received via ESP-NOW ---------------------
 static void processPendingCommand() {
     if (!hasPendingCmd) return;
@@ -354,6 +374,27 @@ static void processPendingCommand() {
                 Serial.printf("[CMD]  TX Power -> level %u (%.1f dBm)\n",
                               currentTxPowerLvl, txPowerLevelToQuarterDbm(currentTxPowerLvl) / 4.0f);
             }
+            break;
+        }
+
+        case CMD_ALIGN_NOSE:
+            if (imu.alignNoseFromPitchUp()) {
+                saveYawOffsetToFlash(imu.yawOffsetDeg());
+                Serial.printf("[CMD]  ALIGN_NOSE OK -> saved yaw mounting offset = %.1f deg\n",
+                              imu.yawOffsetDeg());
+            } else {
+                Serial.println(F("[CMD]  ALIGN_NOSE FAILED: tilt the UAV nose UP ~25-35 deg and try again!"));
+            }
+            break;
+
+        case CMD_SET_YAW_OFF: {
+            float newOff = (cmd.param == 9999) ? imu.rotateYaw90() : (cmd.param / 10.0f);
+            if (cmd.param != 9999) {
+                imu.setYawOffsetDeg(newOff);
+            }
+            saveYawOffsetToFlash(imu.yawOffsetDeg());
+            Serial.printf("[CMD]  YAW MOUNT OFFSET -> %.1f deg (saved to flash)\n",
+                          imu.yawOffsetDeg());
             break;
         }
 
@@ -448,9 +489,12 @@ void setup() {
     dht.begin();
     Serial.printf("[DHT]  DHT11 on GPIO%d (poll every %d ms)\n", DHT_PIN, DHT_READ_INTERVAL_MS);
 
-    // 3. MPU6050 (3D auto-zeroing works in ANY chip mounting orientation!)
+    // 3. MPU6050 (3D auto-zeroing + saved horizontal nose/side mounting offset!)
     if (imu.begin(Wire)) {
-        Serial.printf("[IMU]  MPU6050 OK at 0x%02X - locking current 3D orientation as zero (keep UAV still)...\n", imu.address());
+        float savedYawOff = loadYawOffsetFromFlash();
+        imu.setYawOffsetDeg(savedYawOff);
+        Serial.printf("[IMU]  MPU6050 OK at 0x%02X (yawMount=%.1f deg) - locking current 3D pose as zero...\n",
+                      imu.address(), imu.yawOffsetDeg());
         if (imu.calibrate(IMU_CALIB_SAMPLES)) {
             Serial.printf("[IMU]  Auto-zero complete! Raw g=[%.2f, %.2f, %.2f] -> Body [0.00, 0.00, +1.00g], R=0 P=0 Y=0\n",
                           imu.calRawGx, imu.calRawGy, imu.calRawGz);

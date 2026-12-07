@@ -28,6 +28,7 @@
 #define DEFAULT_SEA_LEVEL_HPA       1013.25f    // Local QNH barometric reference (hPa)
 #define MAGNETIC_DECLINATION_DEG    0.0f        // Local magnetic declination (+East, -West)
 #define IMU_CALIB_SAMPLES           250         // Startup gyro/level calibration (~0.5 s)
+#define IMU_DEFAULT_YAW_OFFSET_DEG  0.0f        // Default horizontal mounting rotation (0, 90, -90, 180; overridden by saved Set Nose / Rot 90 in flash)
 #define COMP_FILTER_ALPHA           0.96f       // Complementary filter gyro weight
 #define MAG_CALIB_DURATION_MS       10000       // 10-second figure-8 calibration on MAGCAL cmd
 

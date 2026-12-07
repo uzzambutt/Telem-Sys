@@ -32,6 +32,8 @@
 #define CMD_SET_RATE            4              // param = Hz (1..25)
 #define CMD_SET_QNH             5              // param = QNH * 100 (e.g. 101325 = 1013.25 hPa)
 #define CMD_SET_TX_POWER        6              // param = 0(MIN/8dBm), 1(LOW/14dBm), 2(HIGH/17dBm), 3(MAX/20dBm)
+#define CMD_ALIGN_NOSE          7              // Auto-detect forward nose axis while UAV nose is pitched up ~25-35 deg
+#define CMD_SET_YAW_OFF         8              // param = deg*10 (0..3599), or 9999 to step +90 deg
 
 struct __attribute__((packed)) EspNowTelemetryPacket {
     uint32_t magic;            // ESPNOW_MAGIC
